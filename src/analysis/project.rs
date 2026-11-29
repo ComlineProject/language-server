@@ -50,6 +50,9 @@ pub struct Project<'a> {
     /// whole package, not just whatever files happened to be at hand, so an
     /// import nothing here matches really is unresolved.
     pub has_manifest: bool,
+    /// The package's name, as its `config.idp` gives it (`congregation app`);
+    /// empty without a manifest that parses.
+    pub name: String,
     /// The languages that `config.idp` declares (`code_generation.languages`).
     pub languages: Vec<source::DeclaredLanguage>,
     /// What that `config.idp` declares.
@@ -164,6 +167,7 @@ impl<'a> Project<'a> {
             docs,
             unparsed: vec![],
             has_manifest: false,
+            name: String::new(),
             languages: vec![],
             dependencies: vec![],
             package_docs: BTreeMap::new(),
@@ -222,6 +226,9 @@ impl<'a> Project<'a> {
                     }
                     None => {
                         project.has_manifest = true;
+                        project.name = crate::parser::parse_congregation(input.text)
+                            .map(|congregation| congregation.name.value)
+                            .unwrap_or_default();
                         project
                             .encodings
                             .extend(source::declared_encodings(input.text));

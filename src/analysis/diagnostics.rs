@@ -23,6 +23,7 @@ use comline_core::schema::ir::compiler::settings::severity::resolve_diagnostic_o
 use comline_core::schema::ir::compiler::Compile;
 use comline_core::schema::ir::frozen::types::TypeRef;
 use comline_core::schema::ir::frozen::unit::FrozenUnit;
+use comline_core::schema::ir::unverified::chain::{Chains, PackageRef, Tails};
 use comline_core::schema::ir::validation;
 use comline_core::settings::{SettingsDict, SettingsSpans};
 use lsp_types::{
@@ -161,6 +162,7 @@ pub fn from_core(source: &str, diagnostic: &comline_core::diagnostics::Diagnosti
         Some(help) => format!("{} — {help}", diagnostic.message),
         None => diagnostic.message.clone(),
     };
+    let message = with_notes(message, &diagnostic.notes);
     let lsp = Diagnostic {
         tags: lsp_tags(diagnostic.code.id),
         ..comline_diagnostic(
@@ -171,6 +173,17 @@ pub fn from_core(source: &str, diagnostic: &comline_core::diagnostics::Diagnosti
         )
     };
     with_fix(lsp, source, diagnostic.fix.as_ref())
+}
+
+/// `message`, then core's `notes` (the chains behind a given-up guarantee,
+/// core#314) one to a line: a note has no place of its own to point at, so it
+/// is not related information, which needs a location, but text appended to
+/// the message, as `comline build` prints it after the help.
+fn with_notes(message: String, notes: &[String]) -> String {
+    if notes.is_empty() {
+        return message;
+    }
+    format!("{message}\n{}", notes.join("\n"))
 }
 
 /// What `config.idp` says about its edition (core#102): nothing when it
@@ -527,6 +540,7 @@ fn validation_diagnostics_with(
             if let Some(help) = &error.help {
                 message = format!("{message} — {help}");
             }
+            let message = with_notes(message, &error.notes);
 
             let primary = Diagnostic {
                 tags: lsp_tags(code.id),
@@ -725,7 +739,7 @@ fn judged_units<'a>(
     units: &[FrozenUnit],
 ) -> Judged {
     use comline_core::package::config::ir::frozen as config;
-    use comline_core::schema::ir::compiler::bounds;
+    use comline_core::schema::ir::compiler::bounds::{self, Foreign, Strict};
     use comline_core::schema::ir::unverified;
 
     let alone = || Judged {
@@ -756,12 +770,112 @@ fn judged_units<'a>(
 
     bounds::apply_default_bounds(&mut judged, &project.settings);
     let sizes = ImportedBounds::new(project, names);
-    let unbounded = bounds::check_bounded(&mut judged, &|name| sizes.imported(doc, name));
+    let foreign = |name: &str| {
+        if sizes.imported(doc, name) {
+            Foreign::Unbounded
+        } else {
+            Foreign::Bounded
+        }
+    };
+    let tails = |name: &str| sizes.tails(doc, name);
+    // The judgement is `check_bounded`'s; the chains are found beside it, for
+    // the notes of its errors and for what the view can't see.
+    let own_name = match project.name.as_str() {
+        "" => "this package",
+        name => name,
+    };
+    let bounded = bounds::check_bounded_chained_in(
+        &mut judged,
+        &foreign,
+        &tails,
+        &Strict::default(),
+        own_name,
+    );
+    let mut unbounded = bounded.errors;
+    unbounded.extend(unseen_in_view(&judged, &bounded.chains.protocols, own_name));
     Judged {
         units: judged,
         written,
         bounds: unbounded,
     }
+}
+
+/// The code of the warning for a protocol whose chains have a part the
+/// editor's view can't see: the counterpart of core's `unverified::unseen`,
+/// which a build refuses. A build sees every file of the package and its
+/// dependencies; the editor sees the files it was given, so for it this is
+/// a warning, and `comline check` says whether it holds.
+pub const UNSEEN_IN_VIEW: &str = "unverified::unseen-in-view";
+
+/// A warning for each protocol of `units` with a chain that ends at what the
+/// view can't see (`ChainCause::Unseen`), which counts as given up, as it
+/// does for a build (core#314). `own` names the package being edited.
+fn unseen_in_view(
+    units: &[FrozenUnit],
+    protocols: &HashMap<String, comline_core::schema::ir::unverified::chain::Chains>,
+    own: &str,
+) -> Vec<comline_core::diagnostics::Diagnostic> {
+    use comline_core::diagnostics::{Diagnostic as CoreDiagnostic, DiagnosticCode};
+    use comline_core::schema::ir::unverified::chain::{text, Chain, ChainCause};
+
+    const CODE: DiagnosticCode = DiagnosticCode::warning(UNSEEN_IN_VIEW);
+
+    let mut warnings = vec![];
+    for unit in units {
+        let FrozenUnit::Protocol { name, span, .. } = unit else {
+            continue;
+        };
+        let Some(chains) = protocols.get(name) else {
+            continue;
+        };
+        let unseen: Vec<&Chain> = chains
+            .chains
+            .iter()
+            .filter(|chain| matches!(chain.cause, ChainCause::Unseen { .. }))
+            .collect();
+        if unseen.is_empty() {
+            continue;
+        }
+        let mut reasons: Vec<String> = vec![];
+        let mut guarantees: Vec<&str> = vec![];
+        for chain in &unseen {
+            if let ChainCause::Unseen { why, .. } = &chain.cause {
+                if !reasons.contains(why) {
+                    reasons.push(why.clone());
+                }
+            }
+            if !guarantees.contains(&chain.guarantee.name()) {
+                guarantees.push(chain.guarantee.name());
+            }
+        }
+        let given_up = guarantees
+            .iter()
+            .map(|g| format!("`{g}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        warnings.push(
+            CoreDiagnostic::new(
+                CODE,
+                format!(
+                    "protocol `{name}` gives up {given_up} through a part of its chains that \
+                     the editor's view can't see ({}), which a build counts as given up",
+                    reasons.join("; ")
+                ),
+            )
+            .with_help(
+                "the view can be incomplete: `comline check` sees the whole chain, \
+                 and a build refuses what it can't see",
+            )
+            .with_notes(text::note(
+                name,
+                guarantees.first().copied().unwrap_or("bounded_size"),
+                &unseen,
+                own,
+            ))
+            .with_span(*span),
+        );
+    }
+    warnings
 }
 
 /// The package's framing and handshake for the protocols that don't write
@@ -803,6 +917,10 @@ struct ImportedBounds<'p, 'a> {
     /// Per file: `None` while it's being worked out, which is what a cycle of
     /// imports reads, and which answers yes: like core, it fails closed.
     unbounded: std::cell::RefCell<HashMap<usize, Option<BTreeSet<String>>>>,
+    /// Per file: the chains behind each of its declarations that holds a value
+    /// without a maximum (core#314), with the same `None` for a cycle, which
+    /// the chains through it can't be told of.
+    chains: std::cell::RefCell<HashMap<usize, Option<HashMap<String, Chains>>>>,
 }
 
 impl<'p, 'a> ImportedBounds<'p, 'a> {
@@ -811,6 +929,7 @@ impl<'p, 'a> ImportedBounds<'p, 'a> {
             project,
             names,
             unbounded: Default::default(),
+            chains: Default::default(),
         }
     }
 
@@ -832,6 +951,85 @@ impl<'p, 'a> ImportedBounds<'p, 'a> {
             Some(found) => found.contains(&real_name),
             None => true,
         }
+    }
+
+    /// What the chain through `name`, as written in `docs[doc]`, continues
+    /// with: each path the file that declares it found to a cause, taken into
+    /// this package as its own or as its dependency's. What the view has no
+    /// chain for (a cycle of imports, or a type it can't tell) is unseen.
+    fn tails(&self, doc: usize, name: &str) -> Tails {
+        let Some((declared_in, symbol)) = self.names.declaration(doc, name) else {
+            return Tails::Unseen {
+                package: None,
+                why: format!("the editor's view doesn't have the declaration of `{name}`"),
+            };
+        };
+        let package = match self.project.docs[declared_in].dependency {
+            Some(dependency) => PackageRef::named(dependency, None),
+            None => PackageRef::own(),
+        };
+        let recorded = self
+            .declaration_chains(declared_in)
+            .and_then(|chains| chains.get(&symbol).cloned());
+        match recorded {
+            Some(recorded) if !recorded.chains.is_empty() => {
+                let mut all = Chains {
+                    truncated: recorded.truncated,
+                    ..Chains::default()
+                };
+                for chain in recorded.chains {
+                    all.add(if package.is_own() {
+                        chain
+                    } else {
+                        chain.rebased(&package)
+                    });
+                }
+                Tails::Seen(all)
+            }
+            _ => Tails::Unseen {
+                why: format!(
+                    "`{symbol}` holds a value without a maximum, and the editor's view has no chain behind it"
+                ),
+                package: (!package.is_own()).then_some(package),
+            },
+        }
+    }
+
+    /// The chains behind the declarations of `docs[doc]` that hold a value
+    /// without a maximum, found where they are declared; `None` while that is
+    /// being worked out, which is what a cycle of imports reads.
+    fn declaration_chains(&self, doc: usize) -> Option<HashMap<String, Chains>> {
+        if let Some(known) = self.chains.borrow().get(&doc) {
+            return known.clone();
+        }
+        self.chains.borrow_mut().insert(doc, None);
+        let found = self.found_chains(doc);
+        self.chains.borrow_mut().insert(doc, Some(found.clone()));
+        Some(found)
+    }
+
+    fn found_chains(&self, doc: usize) -> HashMap<String, Chains> {
+        use comline_core::schema::ir::compiler::bounds::{self, Foreign, Strict};
+
+        let here = &self.project.docs[doc];
+        let mut units = frozen_units(&here.document, vec![], &here.namespace);
+        self.names.freeze(doc, &mut units);
+        let settings = match here.dependency {
+            Some(name) => self.project.dependency_settings.get(name),
+            None => Some(&self.project.settings),
+        };
+        bounds::apply_default_bounds(&mut units, settings.unwrap_or(&self.project.settings));
+        let foreign = |name: &str| {
+            if self.imported(doc, name) {
+                Foreign::Unbounded
+            } else {
+                Foreign::Bounded
+            }
+        };
+        let tails = |name: &str| self.tails(doc, name);
+        bounds::check_bounded_chained_in(&mut units, &foreign, &tails, &Strict::default(), "")
+            .chains
+            .declarations
     }
 
     /// The types `docs[doc]` declares that hold a value without a maximum.
@@ -2500,6 +2698,147 @@ mod edition_tests {
     }
 }
 
+/// The chains behind a given-up guarantee (core#314): core's notes in the
+/// message, and a warning for what the editor's view can't see.
+#[cfg(test)]
+mod chain_tests {
+    use super::*;
+    use comline_core::diagnostics::DiagnosticCode;
+    use comline_core::schema::ir::frozen::unit::Guarantee;
+    use comline_core::schema::ir::unverified::chain::{
+        Chain, ChainCause, Chains, Hop, PackageLink, PackageRef,
+    };
+
+    #[test]
+    fn a_core_diagnostics_notes_follow_its_message() {
+        let diagnostic = comline_core::diagnostics::Diagnostic::new(
+            DiagnosticCode::error("bounds::unbounded"),
+            "a value without a maximum",
+        )
+        .with_help("write `char[max N]`")
+        .with_notes(vec![
+            "`Orders` gives up `bounded_size` through 1 chain:".to_string(),
+            "    app::api::Order.blob    `app`: NOT acknowledged".to_string(),
+        ]);
+        let lsp = from_core("", &diagnostic);
+        assert_eq!(
+            lsp.message,
+            "a value without a maximum — write `char[max N]`\n\
+             `Orders` gives up `bounded_size` through 1 chain:\n    \
+             app::api::Order.blob    `app`: NOT acknowledged"
+        );
+        // With none, the message is what it was.
+        let plain = comline_core::diagnostics::Diagnostic::new(
+            DiagnosticCode::error("bounds::unbounded"),
+            "a value without a maximum",
+        );
+        assert_eq!(from_core("", &plain).message, "a value without a maximum");
+    }
+
+    fn unseen_chain() -> Chain {
+        Chain {
+            guarantee: Guarantee::BoundedSize,
+            entries: vec!["Chat.post(note)".to_string()],
+            hops: vec![Hop {
+                package: PackageRef::own(),
+                namespace: "api".to_string(),
+                ty: "Note".to_string(),
+                member: Some("text".to_string()),
+            }],
+            cause: ChainCause::Unseen {
+                package: None,
+                why: "the editor's view has no chain behind `Body`".to_string(),
+            },
+            links: vec![PackageLink {
+                package: PackageRef::own(),
+                asked: true,
+                acknowledged_by: vec![],
+                origin: false,
+            }],
+        }
+    }
+
+    fn chat() -> Vec<FrozenUnit> {
+        vec![FrozenUnit::Protocol {
+            docstring: String::new(),
+            parameters: vec![],
+            name: "Chat".to_string(),
+            functions: vec![],
+            span: (3, 40),
+        }]
+    }
+
+    #[test]
+    fn a_chain_the_view_cant_see_is_a_warning_with_the_chain_in_its_notes() {
+        let chains = HashMap::from([(
+            "Chat".to_string(),
+            Chains {
+                chains: vec![unseen_chain()],
+                truncated: false,
+            },
+        )]);
+        let found = unseen_in_view(&chat(), &chains, "app");
+        let [warning] = &found[..] else {
+            panic!("{found:?}")
+        };
+        assert_eq!(warning.code.id, UNSEEN_IN_VIEW);
+        assert_eq!(warning.effective_severity(), Severity::Warning);
+        assert_eq!(warning.span, Some((3, 40)));
+        assert!(
+            warning
+                .message
+                .contains("protocol `Chat` gives up `bounded_size`")
+                && warning.message.contains("the editor's view can't see")
+                && warning.message.contains("has no chain behind `Body`"),
+            "{}",
+            warning.message
+        );
+        let notes = warning.notes.join("\n");
+        assert!(
+            notes.starts_with(
+                "`Chat` gives up `bounded_size` through 1 chain, from `Chat.post(note)`:\n"
+            ) && notes.contains("app::api::Note.text")
+                && notes.contains("`app`: NOT acknowledged")
+                && notes.contains(
+                    "ends at: a part of the chain can't be seen: \
+                     the editor's view has no chain behind `Body`"
+                ),
+            "{notes}"
+        );
+        // Through the conversion the editor gets: a warning, notes after it.
+        let lsp = from_core("", warning);
+        assert_eq!(lsp.severity, Some(DiagnosticSeverity::WARNING));
+        assert_eq!(
+            lsp.code,
+            Some(lsp_types::NumberOrString::String(
+                UNSEEN_IN_VIEW.to_string()
+            ))
+        );
+        assert!(
+            lsp.message.contains("\n`Chat` gives up `bounded_size`"),
+            "{}",
+            lsp.message
+        );
+    }
+
+    #[test]
+    fn chains_the_view_sees_whole_say_nothing() {
+        let mut seen = unseen_chain();
+        seen.cause = ChainCause::Unbounded {
+            ty: "string".to_string(),
+        };
+        let chains = HashMap::from([(
+            "Chat".to_string(),
+            Chains {
+                chains: vec![seen],
+                truncated: false,
+            },
+        )]);
+        assert!(unseen_in_view(&chat(), &chains, "app").is_empty());
+        assert!(unseen_in_view(&chat(), &HashMap::new(), "app").is_empty());
+    }
+}
+
 /// What `@unverified` is judged against (ComlineProject/language-server#108):
 /// the encodings the package's manifest and its dependencies' declare, the
 /// package's `wire` and `handshake` defaults, and the bounds pass - the way
@@ -2632,6 +2971,9 @@ mod unverified_judgement_tests {
         let found = found(&files(marked), &chat_uri);
         assert!(!nothing_given_up(&found), "{found:?}");
         assert!(says(&found, "unverified::bounded-size"), "{found:?}");
+        // The editor has the other file, so it sees the whole chain: nothing
+        // is unseen.
+        assert!(!says(&found, UNSEEN_IN_VIEW), "{found:?}");
     }
 
     /// A temporary package directory, removed when it goes.
