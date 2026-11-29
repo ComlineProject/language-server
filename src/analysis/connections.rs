@@ -23,6 +23,7 @@ use comline_core::package::config::ir::interpreter::freezing::{connections_table
 use comline_core::schema::idl::grammar::Declaration;
 use comline_core::schema::ir::compiler::connection_sets as core_sets;
 use comline_core::schema::ir::compiler::interpreter::incremental::IncrementalInterpreter;
+use comline_core::schema::ir::compiler::Compile;
 use comline_core::schema::ir::frozen::unit::{ConfigValue, FrozenUnit};
 use comline_core::schema::ir::package_wire::PackageWire;
 use lsp_types::Diagnostic;
