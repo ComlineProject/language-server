@@ -99,6 +99,7 @@ fn render_value(value: &Value) -> String {
         Value::Boolean(b) => b.as_text().to_string(),
         Value::Identifier(id) => id.value.clone(),
         Value::Namespaced(ns) => ns.value.clone(),
+        Value::Hop(hop) => hop.value.clone(),
         Value::Variable(v) => v.value.clone(),
         Value::List(_) => "[...]".to_string(),
         Value::Dictionary(_) => "{...}".to_string(),
