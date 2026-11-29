@@ -1,3 +1,4 @@
+pub mod connections;
 pub mod diagnostics;
 pub mod generation;
 pub mod import_check;

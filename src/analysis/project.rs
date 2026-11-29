@@ -93,6 +93,9 @@ pub struct Project<'a> {
     /// The edition `config.idp` names (core#102): what its schemas are
     /// checked for deprecated words against. The newest without one.
     pub edition: comline_core::edition::Edition,
+    /// The entries of `config.idp`'s `connections` table (core#301): the
+    /// sets it states encodings for.
+    pub connections: Vec<crate::analysis::connections::TableEntry>,
 }
 
 /// A declaration [`Project::resolve`] found: which file (an index into
@@ -172,6 +175,7 @@ impl<'a> Project<'a> {
             dependency_settings: BTreeMap::new(),
             encodings_complete: false,
             edition: comline_core::edition::Edition::LATEST,
+            connections: vec![],
         }
     }
 
@@ -224,6 +228,8 @@ impl<'a> Project<'a> {
                         project.dependencies = source::declared_dependencies(input.text);
                         project.languages = source::declared_languages(input.text);
                         project.edition = source::declared_edition(input.text);
+                        project.connections =
+                            crate::analysis::connections::declared_table(input.text);
                         let frozen = source::frozen_config(
                             input.text,
                             source::disk_path(input.uri).as_deref(),
@@ -305,6 +311,19 @@ impl<'a> Project<'a> {
             framing: Some(framing.unwrap_or(DEFAULT_FRAMING)),
             complete: self.encodings_complete,
         }
+    }
+
+    /// What `connections` states for each set, as core's checks take it.
+    pub fn connection_table(
+        &self,
+    ) -> Vec<(
+        String,
+        comline_core::package::config::ir::interpreter::freezing::SetEncodings,
+    )> {
+        self.connections
+            .iter()
+            .map(|entry| (entry.name.clone(), entry.encodings.clone()))
+            .collect()
     }
 
     pub fn index_of(&self, uri: &Url) -> Option<usize> {

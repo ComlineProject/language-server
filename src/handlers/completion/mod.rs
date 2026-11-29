@@ -191,6 +191,12 @@ fn completions_at<S: ProjectSource>(
         CompletionContext::ValidatorName => {
             completions.extend(validators::names(source, uri, other_files));
         }
+        CompletionContext::ConnectionSet { written } => {
+            // The package's sets, as its protocols write them, less what
+            // this very annotation says (it is being typed).
+            let sets = crate::analysis::connections::sets_of(Some((source, Some(offset))), other_files);
+            completions.extend(crate::handlers::connections::set_names(&sets, &written));
+        }
         CompletionContext::ValidatorArgument { validator, written } => {
             completions.extend(validators::arguments(
                 source,
@@ -626,6 +632,11 @@ fn determine_context(source: &str, offset: usize) -> CompletionContext {
         }
     }
 
+    // `@connection = ` or in a `@connection = [...]` list: a set's name.
+    if let Some(context) = connection_set_context(&toks) {
+        return context;
+    }
+
     // In a `@validators = [...]` list - before `:` and the parentheses
     // below, which mean a type everywhere else.
     if let Some(context) = validator_list_context(&toks) {
@@ -658,6 +669,39 @@ fn determine_context(source: &str, offset: usize) -> CompletionContext {
         Some(EnclosingBlock::Other) => CompletionContext::Unknown,
         None => CompletionContext::TopLevel,
     }
+}
+
+/// A set's name: right after `@connection =`, or in a `@connection = [`
+/// list, after its `[` or a `,`. The sets the list already names come with it.
+/// `None` anywhere else.
+fn connection_set_context(toks: &[(Tok, usize)]) -> Option<CompletionContext> {
+    let n = toks.len();
+    let annotated = |at: usize| {
+        at >= 2
+            && toks[at - 2].0 == Tok::Punct('@')
+            && toks[at - 1].0 == Tok::Word("connection")
+    };
+    // `@connection =`
+    if n >= 3 && annotated(n - 1) && toks[n - 1].0 == Tok::Punct('=') {
+        return Some(CompletionContext::ConnectionSet { written: vec![] });
+    }
+    // `@connection = [a, `
+    if !matches!(toks.last()?.0, Tok::Punct('[') | Tok::Punct(',')) {
+        return None;
+    }
+    let mut written = vec![];
+    for i in (0..n).rev() {
+        match toks[i].0 {
+            Tok::Word(name) => written.push(name.to_string()),
+            Tok::Punct(',') => {}
+            Tok::Punct('[') => {
+                let listed = i >= 1 && annotated(i - 1) && toks[i - 1].0 == Tok::Punct('=');
+                return listed.then_some(CompletionContext::ConnectionSet { written });
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// What the cursor names inside an unclosed `@validators = [`: an entry's
@@ -1419,6 +1463,8 @@ enum CompletionContext {
     SettingsBody,
     /// An entry of a `@validators = [...]` list: a validator's name.
     ValidatorName,
+    /// A set's name in a `@connection`: the sets the list already names.
+    ConnectionSet { written: Vec<String> },
     /// Inside the parentheses of a `@validators` entry, before an argument's
     /// name: `validator` as written, and the arguments already given.
     ValidatorArgument {
