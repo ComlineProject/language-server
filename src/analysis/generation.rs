@@ -227,6 +227,9 @@ pub fn request(
         encodings: framings,
         facts: None,
         dependencies,
+        // The package's own schemas alone are here, so there is none to tell
+        // from a dependency's.
+        provenance: Default::default(),
     }
 }
 
@@ -278,7 +281,7 @@ pub fn connection_diagnostics(project: &Project, doc: usize) -> Vec<Diagnostic> 
         .collect();
     found.extend(checks::method_name_clashes_among(
         &request.schemas,
-        &request.dependencies,
+        request.packages(),
         &framings,
     ));
 
