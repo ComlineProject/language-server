@@ -18,9 +18,10 @@
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 
-use comline_core::inspect::{self, Acceptance, ProtocolSummary, Source};
+use comline_core::inspect::{self, Acceptance, ChainMarker, ChainRow, ProtocolSummary, Source};
 use comline_core::schema::idl::annotations::{self, HandshakeValue};
 use comline_core::schema::idl::grammar::{Declaration, Document};
+use comline_core::schema::ir::unverified::chain::text::MAX_SHOWN;
 use lsp_types::{Hover, HoverContents, MarkedString, Position, Url};
 
 use crate::util::{position_to_offset, word_range_at};
@@ -77,10 +78,12 @@ pub fn summary(package_dir: &Path, schema: &str, name: &str) -> Option<ProtocolS
     inspect::protocol(&context, schema, name)
 }
 
-/// The summary as markdown: the choices, then a table of guarantees.
+/// The summary as markdown: the choices, then a table of guarantees, then
+/// the chains behind the ones given up.
 pub fn markdown(p: &ProtocolSummary) -> String {
     let mut out = choices(p);
     out.push_str(&guarantees(p));
+    out.push_str(&through(p));
     out
 }
 
@@ -198,6 +201,176 @@ fn guarantees(p: &ProtocolSummary) -> String {
         out.push_str(&format!("\n`@unverified`: \"{}\"\n", reason));
     }
     out
+}
+
+/// Under the table, for each given-up guarantee with chains (core#314): the
+/// hops of each chain, outward from the consumer, and the state of each
+/// package on it, worded as core words a diagnostic's note; a chain with no
+/// hop is the state of its package and where it ends. Nothing for a summary
+/// read back from the store, which keeps no chains, or one that gives nothing
+/// up.
+fn through(p: &ProtocolSummary) -> String {
+    let mut out = String::new();
+    let mut heading = false;
+    for row in p.guarantees.iter().filter(|row| !row.held) {
+        // Every chain, the ones with no hop too (a handshake the protocol's
+        // own package sets): its package's acknowledgement and reason, then
+        // where it ends.
+        let chains: Vec<&ChainRow> = row.chains.iter().flatten().collect();
+        if chains.is_empty() {
+            continue;
+        }
+        if !heading {
+            out.push_str("\n**Through**\n");
+            heading = true;
+        }
+        let total = chains.len();
+        let counted = if total == 1 {
+            String::new()
+        } else {
+            let unacknowledged = chains
+                .iter()
+                .filter(|chain| {
+                    chain
+                        .packages
+                        .first()
+                        .is_some_and(|p| p.asked && p.acknowledged_by.is_empty())
+                })
+                .count();
+            let built = chains[0]
+                .packages
+                .first()
+                .map(|p| p.package.as_str())
+                .unwrap_or_default();
+            if unacknowledged == 0 {
+                format!(", all acknowledged in `{built}`")
+            } else {
+                format!(", {unacknowledged} not acknowledged in `{built}`")
+            }
+        };
+        out.push_str(&format!(
+            "\n*{}*, through {total} {}{counted}:\n\n",
+            row.guarantee.describe(),
+            if total == 1 { "chain" } else { "chains" },
+        ));
+        for (index, chain) in chains.iter().take(MAX_SHOWN).enumerate() {
+            let from = chain
+                .from
+                .iter()
+                .map(|entry| format!("`{entry}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if from.is_empty() {
+                out.push_str(&format!("{}.\n", index + 1));
+            } else {
+                out.push_str(&format!("{}. from {from}\n", index + 1));
+            }
+            for line in chain_lines(chain) {
+                out.push_str(&format!("   - {}\n", cell(&line)));
+            }
+        }
+        if total > MAX_SHOWN {
+            out.push_str(&format!("\nand {} more\n", total - MAX_SHOWN));
+        }
+    }
+    out
+}
+
+/// One line for each hop of the chain, with the state of each package on the
+/// last hop of its own; a hop is in the package its text starts with
+/// (`c::api::Order.blob`). The words are the ones of core's `chain/text.rs`,
+/// which renders the chains of a build and not the rows `inspect` makes of
+/// them.
+fn chain_lines(chain: &ChainRow) -> Vec<String> {
+    let package_of = |hop: &str| {
+        chain.packages.iter().position(|p| {
+            hop.strip_prefix(p.package.as_str())
+                .is_some_and(|rest| rest.starts_with("::"))
+        })
+    };
+    let mut lines = vec![];
+    for (index, hop) in chain.hops.iter().enumerate() {
+        let package = package_of(hop);
+        let last_of_package = chain
+            .hops
+            .get(index + 1)
+            .is_none_or(|next| package_of(next) != package);
+        lines.push(match package.filter(|_| last_of_package) {
+            Some(package) => format!("`{hop}` — {}", package_state(chain, package)),
+            None => format!("`{hop}`"),
+        });
+    }
+    // A package on the chain that no hop is in.
+    for index in 0..chain.packages.len() {
+        if !chain.hops.iter().any(|hop| package_of(hop) == Some(index)) {
+            lines.push(package_state(chain, index));
+        }
+    }
+    if !chain.packages.iter().any(|p| p.origin) {
+        lines.push(format!("ends at: {}", cause(chain)));
+    }
+    lines
+}
+
+/// Where a chain ends, in words.
+fn cause(chain: &ChainRow) -> String {
+    let cause = &chain.cause;
+    match (cause.kind.as_str(), &cause.ty, &cause.detail) {
+        (_, _, Some(detail)) => detail.clone(),
+        ("unbounded_depth", Some(ty), None) => {
+            format!("`{ty}` can contain itself, with no depth limit")
+        }
+        (_, Some(ty), None) => format!("`{ty}` has no maximum"),
+        (kind, None, None) => kind.to_string(),
+    }
+}
+
+/// What one package says about a chain.
+fn package_state(chain: &ChainRow, index: usize) -> String {
+    let package = &chain.packages[index];
+    let name = format!("`{}`", package.package);
+    let acks = package
+        .acknowledged_by
+        .iter()
+        .map(|marker| format!("{}: \"{}\"", marker_site(marker), marker.reason))
+        .collect::<Vec<_>>()
+        .join("; ");
+    if package.origin {
+        let head = format!("{name} (origin): {}", cause(chain));
+        return match (package.asked, acks.is_empty()) {
+            (true, true) => format!("{head}; NOT acknowledged"),
+            (true, false) => format!("{head}; acknowledged by {acks}"),
+            (false, true) => head,
+            (false, false) => format!("{head}; {acks}"),
+        };
+    }
+    match (package.asked, acks.is_empty()) {
+        (true, true) => format!("{name}: NOT acknowledged"),
+        (true, false) => format!("{name}: acknowledged by {acks}"),
+        (false, true) => format!("{name}: not asked"),
+        (false, false) => format!("{name}: not asked; marker on {acks}"),
+    }
+}
+
+/// Where a marker sits, in words: `field `data` of `Upload``.
+fn marker_site(marker: &ChainMarker) -> String {
+    let path = &marker.path;
+    match marker.scope.as_str() {
+        "package" => "the package's `unverified`".to_string(),
+        "protocol" => format!("protocol `{path}`"),
+        "function" => format!("function `{path}`"),
+        "argument" => match path.split_once('(') {
+            Some((function, rest)) => {
+                format!("argument `{}` of `{function}`", rest.trim_end_matches(')'))
+            }
+            None => format!("argument `{path}`"),
+        },
+        "field" => match path.rsplit_once('.') {
+            Some((ty, field)) => format!("field `{field}` of `{ty}`"),
+            None => format!("field `{path}`"),
+        },
+        _ => format!("type `{path}`"),
+    }
 }
 
 /// `hover` with the summary added, when the cursor at `position` in
@@ -416,7 +589,16 @@ mod tests {
              | encoding conformance | held |  |  |\n\
              | version honesty | held |  |  |\n\
              | bounded size | held |  |  |\n\
-             \n`@unverified`: \"the 2009 gateway\"\n"
+             \n`@unverified`: \"the 2009 gateway\"\n\
+             \n**Through**\n\
+             \n*schema agreement*, through 1 chain:\n\n\
+             1.\n   \
+             - `shop`: acknowledged by protocol `Legacy`: \"the 2009 gateway\"\n   \
+             - ends at: the protocol's `@handshake = \"none\"`\n\
+             \n*encoding agreement*, through 1 chain:\n\n\
+             1.\n   \
+             - `shop`: acknowledged by protocol `Legacy`: \"the 2009 gateway\"\n   \
+             - ends at: the protocol's `@handshake = \"none\"`\n"
         );
         assert_eq!(summary(&root, "api", "Missing"), None);
 
@@ -456,6 +638,190 @@ mod tests {
             None
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `Orders` of `c`, which gives up bounded size through `chains` (the JSON
+    /// of core's `ChainRow`s), as `comline inspect --json` has it.
+    fn giving_up(chains: serde_json::Value) -> ProtocolSummary {
+        let choice = |value: &str| serde_json::json!({ "value": value, "params": {}, "source": "core_default" });
+        serde_json::from_value(serde_json::json!({
+            "package": "c",
+            "dependency": false,
+            "schema": "api",
+            "name": "Orders",
+            "format": choice("packed@1"),
+            "framing": choice("datagram@3"),
+            "handshake": choice("comline@2"),
+            "unverified": true,
+            "guarantees": [
+                {
+                    "guarantee": "schema_agreement",
+                    "held": true,
+                    "causes": [],
+                    "reason": null,
+                    "acceptance": { "state": "not_needed" }
+                },
+                {
+                    "guarantee": "bounded_size",
+                    "held": false,
+                    "causes": ["`u8[]` has no maximum"],
+                    "reason": "orders carry uploads as they are",
+                    "acceptance": { "state": "unknown" },
+                    "chains": chains
+                }
+            ]
+        }))
+        .unwrap()
+    }
+
+    fn marker(scope: &str, path: &str, reason: &str) -> serde_json::Value {
+        serde_json::json!({ "scope": scope, "path": path, "reason": reason })
+    }
+
+    #[test]
+    fn the_chains_of_a_given_up_guarantee_are_listed_under_the_table() {
+        let chain = serde_json::json!({
+            "from": ["Orders.send(o)"],
+            "hops": ["c::api::Order.blob", "b::api::Upload.data", "a::api::Blob"],
+            "cause": { "kind": "unbounded", "type": "u8[]" },
+            "packages": [
+                {
+                    "package": "c",
+                    "asked": true,
+                    "acknowledged_by": [marker("field", "Order.blob", "orders carry uploads as they are")]
+                },
+                {
+                    "package": "b",
+                    "asked": false,
+                    "acknowledged_by": [marker("field", "Upload.data", "uploads pass through whatever a gives us")]
+                },
+                {
+                    "package": "a",
+                    "asked": false,
+                    "origin": true,
+                    "acknowledged_by": [marker("type", "Blob", "legacy gateway, sized by the gateway")]
+                }
+            ]
+        });
+        let markdown = markdown(&giving_up(serde_json::json!([chain])));
+        let through = markdown.split_once("\n**Through**\n").expect(&markdown).1;
+        assert_eq!(
+            through,
+            "\n*bounded size*, through 1 chain:\n\n\
+             1. from `Orders.send(o)`\n   \
+             - `c::api::Order.blob` — `c`: acknowledged by field `blob` of `Order`: \"orders carry uploads as they are\"\n   \
+             - `b::api::Upload.data` — `b`: not asked; marker on field `data` of `Upload`: \"uploads pass through whatever a gives us\"\n   \
+             - `a::api::Blob` — `a` (origin): `u8[]` has no maximum; type `Blob`: \"legacy gateway, sized by the gateway\"\n"
+        );
+        // After the table and the reason, and the table is as it was.
+        assert!(
+            markdown.contains(
+                "| bounded size | **given up** | `u8[]` has no maximum | by each consumer |\n"
+            ),
+            "{markdown}"
+        );
+        assert!(
+            markdown.find("**Guarantees**") < markdown.find("**Through**"),
+            "{markdown}"
+        );
+    }
+
+    #[test]
+    fn several_chains_are_counted_and_numbered_and_a_held_one_has_none() {
+        let chain = |entry: &str, acknowledged: bool| {
+            let acks: Vec<serde_json::Value> = if acknowledged {
+                vec![marker("protocol", "Orders", "all of it")]
+            } else {
+                vec![]
+            };
+            serde_json::json!({
+                "from": [entry],
+                "hops": ["c::api::Order.blob"],
+                "cause": { "kind": "unseen", "detail": "a part of the chain can't be seen: no chain" },
+                "packages": [{
+                    "package": "c",
+                    "asked": true,
+                    "acknowledged_by": acks
+                }]
+            })
+        };
+        let markdown = markdown(&giving_up(serde_json::json!([
+            chain("Orders.send(o)", false),
+            chain("Orders.send(p)", true)
+        ])));
+        for line in [
+            "*bounded size*, through 2 chains, 1 not acknowledged in `c`:",
+            "1. from `Orders.send(o)`",
+            "2. from `Orders.send(p)`",
+            "   - `c::api::Order.blob` — `c`: NOT acknowledged",
+            "   - `c::api::Order.blob` — `c`: acknowledged by protocol `Orders`: \"all of it\"",
+            "   - ends at: a part of the chain can't be seen: no chain",
+        ] {
+            assert!(markdown.contains(line), "{line}\n{markdown}");
+        }
+        // Chains a summary doesn't have, or that are none, say nothing.
+        let mut without = giving_up(serde_json::json!([]));
+        without.guarantees[1].chains = None;
+        assert!(!markdown_of(&without).contains("Through"));
+        assert!(!markdown_of(&giving_up(serde_json::json!([]))).contains("Through"));
+    }
+
+    fn markdown_of(p: &ProtocolSummary) -> String {
+        markdown(p)
+    }
+
+    #[test]
+    fn a_package_that_reaches_its_dependencys_value_shows_the_chain_in_the_hover() {
+        let temp =
+            std::env::temp_dir().join(format!("comline-lsp-protocol-chain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let identified = |name: &str, id: u8, config: &str, schema: &str| {
+            let dir = temp.join(name);
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            std::fs::write(
+                dir.join("config.idp"),
+                format!(
+                    "congregation {name}\nid = \"{id:032x}\"\nspecification_version = 1\n\
+                     settings = {{ annotations = {{ unverified = {{ allowed = true }} }} }}\n{config}"
+                ),
+            )
+            .unwrap();
+            std::fs::write(dir.join("src/api.ids"), schema).unwrap();
+            dir
+        };
+        identified(
+            "a",
+            1,
+            "",
+            "@unverified(bounded_size = \"legacy gateway, sized by the gateway\")\ntype Blob = u8[]\n",
+        );
+        identified(
+            "b",
+            2,
+            "dependencies = {\n    a = { path = \"../a\" }\n}\n",
+            "use a::api::Blob\n\nstruct Upload {\n    \
+             @unverified(bounded_size = \"uploads pass through whatever a gives us\")\n    data: Blob\n}\n",
+        );
+        let c = identified(
+            "c",
+            3,
+            "dependencies = {\n    b = { path = \"../b\" }\n}\n",
+            "use b::api::Upload\n\nstruct Order {\n    \
+             @unverified(bounded_size = \"orders carry uploads as they are\")\n    blob: Upload\n}\n\n\
+             protocol Orders {\n    function send(o: Order);\n}\n",
+        );
+        let orders = summary(&c, "api", "Orders").expect("the package compiles");
+        let markdown = markdown(&orders);
+        for line in [
+            "**Through**",
+            "*bounded size*, through 1 chain:",
+            "1. from `Orders.send(o)`",
+            "   - `c::api::Order.blob` — `c`: acknowledged by field `blob` of `Order`: \"orders carry uploads as they are\"",
+            "   - `a::api::Blob` — `a` (origin): `u8[]` has no maximum; type `Blob`: \"legacy gateway, sized by the gateway\"",
+        ] {
+            assert!(markdown.contains(line), "{line}\n{markdown}");
+        }
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     #[test]
