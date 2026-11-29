@@ -203,24 +203,20 @@ fn guarantees(p: &ProtocolSummary) -> String {
     out
 }
 
-/// Under the table, for each given-up guarantee with chains through
-/// declarations (core#314): the hops of each chain, outward from the
-/// consumer, and the state of each package on it, worded as core words a
-/// diagnostic's note. Nothing for a summary read back from the store, which
-/// keeps no chains, or one that gives nothing up.
+/// Under the table, for each given-up guarantee with chains (core#314): the
+/// hops of each chain, outward from the consumer, and the state of each
+/// package on it, worded as core words a diagnostic's note; a chain with no
+/// hop is the state of its package and where it ends. Nothing for a summary
+/// read back from the store, which keeps no chains, or one that gives nothing
+/// up.
 fn through(p: &ProtocolSummary) -> String {
     let mut out = String::new();
     let mut heading = false;
     for row in p.guarantees.iter().filter(|row| !row.held) {
-        // A chain through declarations has hops to list; one that is a
-        // setting of the protocol's own package (a handshake) has none, and
-        // the table's `why` and the `@unverified` reason already say it.
-        let chains: Vec<&ChainRow> = row
-            .chains
-            .iter()
-            .flatten()
-            .filter(|chain| !chain.hops.is_empty())
-            .collect();
+        // Every chain, the ones with no hop too (a handshake the protocol's
+        // own package sets): its package's acknowledgement and reason, then
+        // where it ends.
+        let chains: Vec<&ChainRow> = row.chains.iter().flatten().collect();
         if chains.is_empty() {
             continue;
         }
@@ -593,7 +589,16 @@ mod tests {
              | encoding conformance | held |  |  |\n\
              | version honesty | held |  |  |\n\
              | bounded size | held |  |  |\n\
-             \n`@unverified`: \"the 2009 gateway\"\n"
+             \n`@unverified`: \"the 2009 gateway\"\n\
+             \n**Through**\n\
+             \n*schema agreement*, through 1 chain:\n\n\
+             1.\n   \
+             - `shop`: acknowledged by protocol `Legacy`: \"the 2009 gateway\"\n   \
+             - ends at: the protocol's `@handshake = \"none\"`\n\
+             \n*encoding agreement*, through 1 chain:\n\n\
+             1.\n   \
+             - `shop`: acknowledged by protocol `Legacy`: \"the 2009 gateway\"\n   \
+             - ends at: the protocol's `@handshake = \"none\"`\n"
         );
         assert_eq!(summary(&root, "api", "Missing"), None);
 
