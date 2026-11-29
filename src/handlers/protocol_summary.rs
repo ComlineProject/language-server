@@ -203,18 +203,27 @@ fn guarantees(p: &ProtocolSummary) -> String {
     out
 }
 
-/// Under the table, for each given-up guarantee that has chains (core#314):
-/// the hops of each chain, outward from the consumer, and the state of each
-/// package on it, worded as core words a diagnostic's note. Nothing for a
-/// summary read back from the store, which keeps no chains, or one that gives
-/// nothing up.
+/// Under the table, for each given-up guarantee with chains through
+/// declarations (core#314): the hops of each chain, outward from the
+/// consumer, and the state of each package on it, worded as core words a
+/// diagnostic's note. Nothing for a summary read back from the store, which
+/// keeps no chains, or one that gives nothing up.
 fn through(p: &ProtocolSummary) -> String {
     let mut out = String::new();
     let mut heading = false;
     for row in p.guarantees.iter().filter(|row| !row.held) {
-        let Some(chains) = row.chains.as_deref().filter(|chains| !chains.is_empty()) else {
+        // A chain through declarations has hops to list; one that is a
+        // setting of the protocol's own package (a handshake) has none, and
+        // the table's `why` and the `@unverified` reason already say it.
+        let chains: Vec<&ChainRow> = row
+            .chains
+            .iter()
+            .flatten()
+            .filter(|chain| !chain.hops.is_empty())
+            .collect();
+        if chains.is_empty() {
             continue;
-        };
+        }
         if !heading {
             out.push_str("\n**Through**\n");
             heading = true;
