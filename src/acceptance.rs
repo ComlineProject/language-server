@@ -24,6 +24,7 @@ use crate::util::{byte_range_to_lsp_range, comline_diagnostic, file_edit};
 use comline_core::package::config::dependency::DependencyConfig;
 use comline_core::schema::ir::frozen::unit::Guarantee;
 use comline_core::schema::ir::unverified;
+use comline_core::schema::ir::unverified::pin::{written_pins, Acceptance};
 use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, Diagnostic,
     DiagnosticSeverity, NumberOrString, TextEdit, Url,
@@ -70,11 +71,17 @@ pub fn unverified_in(dir: &Path) -> Vec<Unverified> {
 }
 
 /// The protocols in `found` that `dependency` hasn't accepted for exactly
-/// what they give up - the ones `comline check` refuses.
+/// what they give up - the ones `comline check` refuses. An entry written as
+/// pins to chains is judged against the chains of a build, which the editor
+/// doesn't have: it says nothing of one.
 pub fn unaccepted(dependency: &DependencyConfig, found: Vec<Unverified>) -> Vec<Unverified> {
     found
         .into_iter()
-        .filter(|u| dependency.accept_unverified.get(&u.protocol) != Some(&u.set))
+        .filter(|u| match dependency.accept_unverified.get(&u.protocol) {
+            Some(Acceptance::Set(set)) => *set != u.set,
+            Some(Acceptance::Pinned(_)) => false,
+            None => true,
+        })
         .collect()
 }
 
@@ -100,7 +107,7 @@ pub fn diagnostics(
                     "protocol `{}` is unverified, giving up {given_up}{reason}",
                     u.protocol
                 ),
-                Some(old) => format!(
+                Some(Acceptance::Set(old)) => format!(
                     "protocol `{}` now gives up {given_up}{reason}; it was accepted for {}",
                     u.protocol,
                     if old.is_empty() {
@@ -108,6 +115,10 @@ pub fn diagnostics(
                     } else {
                         unverified::describe(old)
                     }
+                ),
+                Some(Acceptance::Pinned(_)) => format!(
+                    "protocol `{}` gives up {given_up}{reason}; it is accepted by pinned chains",
+                    u.protocol
                 ),
             };
             Diagnostic {
@@ -188,7 +199,7 @@ fn action(
 ) -> Option<CodeActionOrCommand> {
     let mut accepted = dependency.accept_unverified.clone();
     for u in accepting {
-        accepted.insert(u.protocol.clone(), u.set.clone());
+        accepted.insert(u.protocol.clone(), Acceptance::Set(u.set.clone()));
     }
     let updated = with_acceptance(manifest, &dependency.name, &accepted)?;
     Some(CodeActionOrCommand::CodeAction(CodeAction {
@@ -223,13 +234,19 @@ fn edit_between(before: &str, after: &str) -> TextEdit {
     }
 }
 
-/// `{ A = ["schema_agreement"] B = [...] }`, as `config.idp` reads it.
-fn render(accepted: &BTreeMap<String, Vec<Guarantee>>) -> String {
-    let entries: Vec<String> = accepted
-        .iter()
-        .map(|(protocol, set)| format!("{protocol} = {}", unverified::written(set)))
-        .collect();
-    format!("{{ {} }}", entries.join(" "))
+/// `{ A = ["schema_agreement"] B = [...] }`, as `config.idp` reads it; one
+/// that has a pinned entry is a block, indented from `indent`.
+fn render(accepted: &BTreeMap<String, Acceptance>, indent: &str) -> String {
+    written_pins(accepted, indent, step_of(indent))
+}
+
+/// One indentation level in the style of `indent`: a tab, else four spaces.
+fn step_of(indent: &str) -> &'static str {
+    if indent.starts_with('\t') {
+        "\t"
+    } else {
+        "    "
+    }
 }
 
 /// `manifest` with `name`'s entry carrying `accept_unverified = accepted`,
@@ -238,12 +255,13 @@ fn render(accepted: &BTreeMap<String, Vec<Guarantee>>) -> String {
 fn with_acceptance(
     manifest: &str,
     name: &str,
-    accepted: &BTreeMap<String, Vec<Guarantee>>,
+    accepted: &BTreeMap<String, Acceptance>,
 ) -> Option<String> {
     let tokens = tokens(manifest);
     let (block_open, block_close) = block(&tokens, 0, manifest.len(), "dependencies")?;
     let (entry_open, entry_close) = block(&tokens, block_open, block_close, name)?;
-    let line = format!("accept_unverified = {}", render(accepted));
+    let close_indent = indent_of(manifest, entry_close);
+    let field_indent = format!("{close_indent}{}", step_of(close_indent));
 
     if let Some((start, end)) = block(&tokens, entry_open, entry_close, "accept_unverified") {
         let key = tokens
@@ -251,6 +269,10 @@ fn with_acceptance(
             .rev()
             .find(|&&(t, at)| at < start && t == Token::Word("accept_unverified"))?
             .1;
+        let line = format!(
+            "accept_unverified = {}",
+            render(accepted, indent_of(manifest, key))
+        );
         return Some(format!(
             "{}{line}{}",
             &manifest[..key],
@@ -258,6 +280,7 @@ fn with_acceptance(
         ));
     }
 
+    let line = format!("accept_unverified = {}", render(accepted, &field_indent));
     let line_start = manifest[..entry_close].rfind('\n').map_or(0, |i| i + 1);
     if manifest[line_start..entry_close].trim().is_empty() {
         // `}` on its own line: a new line before it, indented like the fields.
@@ -407,10 +430,13 @@ mod tests {
 
     const HEAD: &str = "congregation app\nspecification_version = 1\n";
 
-    fn both() -> BTreeMap<String, Vec<Guarantee>> {
+    fn both() -> BTreeMap<String, Acceptance> {
         BTreeMap::from([(
             "Billing".to_string(),
-            vec![Guarantee::SchemaAgreement, Guarantee::EncodingAgreement],
+            Acceptance::Set(vec![
+                Guarantee::SchemaAgreement,
+                Guarantee::EncodingAgreement,
+            ]),
         )])
     }
 

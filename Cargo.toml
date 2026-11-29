@@ -38,14 +38,14 @@ serde_json = "1.0"
 # Pure Rust, so the analysis library still builds for wasm32. The same
 # release line `comline-codegen`'s `toml` 0.8 parses with.
 toml_edit = { version = "0.22", default-features = false, features = ["parse"] }
-comline-core = { git = "https://github.com/ComlineProject/core", rev = "7b36debcdeffa9ed7e86aeba977347cf67c60d9f" }
+comline-core = { git = "https://github.com/ComlineProject/core", rev = "76c34d8cd1fef91750bc9dbec9ecfb54b8a29d39" }
 # What each generator supports, feature by feature (`comline_codegen::features`)
 # - for warning at a use a declared language can't generate. Only the
 # generators' `SUPPORT` tables are read; nothing is generated. Pinned to the
 # same commits as the CLI, so a build has one `comline-codegen`.
-comline-codegen = { git = "https://github.com/ComlineProject/generation", rev = "9e17b392819cd9ea910ad96d0fb93e0e64bda972" }
-comline-codegen-rust = { git = "https://github.com/ComlineProject/comline-rust", rev = "8d8a78a8d4cecc2ea2f77a26fd34abbd1db4c4bd" }
-comline-codegen-typescript = { git = "https://github.com/ComlineProject/comline-typescript", rev = "9ccd685dbff05e5efe9832b0880f8b3b0c610f59" }
+comline-codegen = { git = "https://github.com/ComlineProject/generation", rev = "231b18cd868a77122cc1095583be819571e68f7a" }
+comline-codegen-rust = { git = "https://github.com/ComlineProject/comline-rust", rev = "4f5b164dbc70467b1be807936b072c9fd328f7ab" }
+comline-codegen-typescript = { git = "https://github.com/ComlineProject/comline-typescript", rev = "2b9e6f7cd869ae655a582f0a27e478c5e064be4f" }
 
 # `server`-only.
 tower-lsp = { version = "0.20.0", optional = true }
