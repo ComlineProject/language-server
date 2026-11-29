@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod tests;
 
+use crate::analysis::connections;
 use crate::analysis::imports::{self, ResolvedUse};
 use crate::analysis::modules::{self, Module};
 use crate::analysis::names::Names;
@@ -73,6 +74,18 @@ pub fn get_hover_info_with_project<S: ProjectSource>(
     // the file doesn't parse.
     if let Some(hover) = module_hover(source, uri, offset, other_files) {
         return Some(hover);
+    }
+
+    // A set named in a `@connection`: the protocols in it and what it runs
+    // on. Read from the text too, so it works while the file doesn't parse.
+    if let Some(set) = connections::set_at(source, offset) {
+        if let Some(hover) = crate::handlers::connections::set_hover_in(
+            &set.name,
+            Some((uri, source)),
+            other_files,
+        ) {
+            return Some(hover);
+        }
     }
 
     let document = parser::parse_document(source)?;

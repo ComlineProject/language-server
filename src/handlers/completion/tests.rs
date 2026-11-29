@@ -1335,3 +1335,82 @@ fn an_auto_import_writes_an_item_use_never_a_namespace_use() {
     }
     assert!(seen > 0, "something is offered to import");
 }
+
+/// The package's other files for the `@connection` completions: a manifest and
+/// two protocols in sets.
+fn connection_files() -> Vec<(Url, String)> {
+    let file = |path: &str, text: &str| {
+        (Url::parse(&format!("file:///pkg/{path}")).unwrap(), text.to_string())
+    };
+    vec![
+        file("config.idp", "congregation app\nspecification_version = 1\n"),
+        file(
+            "src/ops.ids",
+            "@connection = admin\nprotocol Ops {\n    function restart();\n}\n",
+        ),
+        file(
+            "src/health.ids",
+            "@connection = [admin, public]\nprotocol Health {\n    function ping();\n}\n",
+        ),
+    ]
+}
+
+/// The labels at the end of `source`, written in `pkg/src/chat.ids`, beside
+/// `connection_files`.
+fn connection_labels(source: &str) -> Vec<String> {
+    let uri = Url::parse("file:///pkg/src/chat.ids").unwrap();
+    let at = crate::util::offset_to_position(source, source.len());
+    get_completions_with_project(source, &uri, at, &connection_files())
+        .into_iter()
+        .map(|c| c.label)
+        .collect()
+}
+
+#[test]
+fn after_connection_equals_the_packages_sets_are_offered() {
+    assert_eq!(connection_labels("@connection = "), ["admin", "public"]);
+    // Still being typed.
+    assert_eq!(connection_labels("@connection = pu"), ["admin", "public"]);
+}
+
+#[test]
+fn in_a_connection_list_the_sets_it_names_are_not_offered_again() {
+    assert_eq!(connection_labels("@connection = ["), ["admin", "public"]);
+    assert_eq!(connection_labels("@connection = [admin, "), ["public"]);
+    assert_eq!(connection_labels("@connection = [admin, public, "), Vec::<String>::new());
+}
+
+#[test]
+fn a_set_the_file_itself_writes_is_offered_too_but_not_the_one_being_typed() {
+    let source = "@connection = reports\nprotocol Report {\n    function run();\n}\n\n@connection = rep";
+    let labels = connection_labels(source);
+    assert!(labels.contains(&"reports".to_string()), "{labels:?}");
+    // What is being typed is nobody's set yet.
+    let labels = connection_labels("@connection = brand_new");
+    assert!(!labels.contains(&"brand_new".to_string()), "{labels:?}");
+}
+
+#[test]
+fn with_no_set_anywhere_there_is_nothing_to_offer() {
+    assert!(labels_at_end("@connection = ").is_empty());
+}
+
+#[test]
+fn a_set_names_its_protocols() {
+    let uri = Url::parse("file:///pkg/src/chat.ids").unwrap();
+    let source = "@connection = ";
+    let at = crate::util::offset_to_position(source, source.len());
+    let items = get_completions_with_project(source, &uri, at, &connection_files());
+    let admin = items.iter().find(|i| i.label == "admin").unwrap();
+    assert_eq!(admin.detail.as_deref(), Some("set of 2 protocols"));
+    let public = items.iter().find(|i| i.label == "public").unwrap();
+    assert_eq!(public.detail.as_deref(), Some("set of `Health`"));
+}
+
+#[test]
+fn other_annotations_are_not_given_set_names() {
+    let labels = connection_labels("@framing = ");
+    assert!(!labels.contains(&"admin".to_string()), "{labels:?}");
+    let labels = connection_labels("@connection_pool = ");
+    assert!(!labels.contains(&"admin".to_string()), "{labels:?}");
+}

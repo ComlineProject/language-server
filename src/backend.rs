@@ -520,7 +520,16 @@ impl LanguageServer for Backend {
             // provider — an independent registration, merged by VS Code
             // with whatever the server returns, not middleware.
             use crate::handlers::hovers::idp;
-            return Ok(idp::get_idp_hover_info(&document.text, position));
+            if let Some(found) = idp::get_idp_hover_info(&document.text, position) {
+                return Ok(Some(found));
+            }
+            // A set's entry in `connections`: what the package's protocols
+            // say of it, which only the server can.
+            return Ok(crate::handlers::connections::idp_hover(
+                &document.text,
+                position,
+                &self.package_view(&uri),
+            ));
         }
         if is_comline_toml(&uri) {
             let Some(document) = self.documents.get(&uri) else {
@@ -570,7 +579,17 @@ impl LanguageServer for Backend {
         let position = params.text_document_position.position;
 
         if is_idp(&uri) {
-            return Ok(None); // handled client-side — see idpSchema.ts
+            // Handled client-side (see idpSchema.ts), but for the sets the
+            // package's protocols name that `connections` has no entry for.
+            let Some(document) = self.documents.get(&uri) else {
+                return Ok(None);
+            };
+            let items = crate::handlers::connections::idp_completion(
+                &document.text,
+                position,
+                &self.package_view(&uri),
+            );
+            return Ok((!items.is_empty()).then_some(CompletionResponse::Array(items)));
         }
         if is_comline_toml(&uri) {
             let Some(document) = self.documents.get(&uri) else {
@@ -1018,7 +1037,7 @@ impl Backend {
                     // document, not on the manifest.
                     let view = self.package_view(uri);
                     let project = Project::new(view.iter());
-                    if let Some(message) = project.settings_error {
+                    if let Some(message) = project.settings_error.clone() {
                         lsp_diagnostics.push(dependencies::diagnostic(
                             &document.text,
                             keyword_span(&document.text, "settings"),
@@ -1026,6 +1045,12 @@ impl Backend {
                             message,
                         ));
                     }
+
+                    // An entry of `connections` for a set no protocol is in.
+                    lsp_diagnostics.extend(crate::analysis::connections::manifest_diagnostics(
+                        &project,
+                        &document.text,
+                    ));
 
                     // The declared languages themselves, as `comline build`
                     // proves them: a generator for each version, none below

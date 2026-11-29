@@ -1182,3 +1182,63 @@ protocol Chat {
         let text = hover_over(source, "b::Invoice").unwrap();
         assert!(text.contains("module billing::api"), "the alias stands for it: {text}");
     }
+
+mod connection_sets {
+    use super::*;
+    use crate::analysis::source::SourceFile;
+
+    fn file(path: &str, text: &str) -> SourceFile {
+        SourceFile::local(Url::parse(&format!("file:///pkg/{path}")).unwrap(), text.to_string())
+    }
+
+    /// The hover at the first `needle` of `src/ops.ids`, in a package of a
+    /// manifest and two more protocols.
+    fn hover_in_package(manifest: &str, ops: &str, needle: &str) -> Option<String> {
+        let uri = Url::parse("file:///pkg/src/ops.ids").unwrap();
+        let others = [
+            file("config.idp", manifest),
+            file(
+                "src/health.ids",
+                "@connection = [admin, public]\nprotocol Health {\n    function ping();\n}\n",
+            ),
+        ];
+        let offset = ops.find(needle).unwrap();
+        let position = crate::util::offset_to_position(ops, offset);
+        get_hover_info_with_project(ops, &uri, position, &others).map(hover_text)
+    }
+
+    const MANIFEST: &str = "congregation app\nspecification_version = 1\nhandshake = \"comline@2\"\n";
+    const OPS: &str = "@connection = admin\nprotocol Ops {\n    function restart();\n}\n";
+
+    #[test]
+    fn a_set_name_hovers_with_its_members_and_what_it_runs_on() {
+        let text = hover_in_package(MANIFEST, OPS, "admin").expect("a hover on the set");
+        assert!(text.contains("@connection = admin"), "{text}");
+        assert!(text.contains("`admin_connection` (`AdminConnection`)"), "{text}");
+        // The file's own protocol and the other file's.
+        assert!(text.contains("`Health`, `Ops`") || text.contains("`Ops`, `Health`"), "{text}");
+        assert!(text.contains("**framing:** `datagram@3` (the package's)"), "{text}");
+        assert!(text.contains("**handshake:** `comline@2` (the package's)"), "{text}");
+    }
+
+    #[test]
+    fn a_name_in_a_list_hovers_as_its_own_set() {
+        let ops = "@connection = [admin, public]\nprotocol Ops {\n    function restart();\n}\n";
+        let text = hover_in_package(MANIFEST, ops, "public").unwrap();
+        assert!(text.contains("@connection = public"), "{text}");
+        assert!(text.contains("`Health`") && text.contains("`Ops`"), "{text}");
+    }
+
+    #[test]
+    fn the_annotation_key_still_hovers_as_the_annotation() {
+        let text = hover_in_package(MANIFEST, OPS, "connection").unwrap();
+        assert!(text.contains("```comline\n@connection\n```") || text.contains("@connection"), "{text}");
+        assert!(text.contains("named set"), "{text}");
+    }
+
+    #[test]
+    fn a_set_name_in_a_comment_hovers_on_nothing() {
+        let ops = "// @connection = admin\nprotocol Ops {\n    function restart();\n}\n";
+        assert_eq!(hover_in_package(MANIFEST, ops, "admin"), None);
+    }
+}
