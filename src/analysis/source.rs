@@ -541,6 +541,7 @@ pub fn bare_encoding(
         grammar: None,
         calls: None,
         directions: None,
+        facts: Default::default(),
     }
 }
 
@@ -682,11 +683,11 @@ fn resolve_named_settings_block<S: ProjectSource>(
         };
         let units = IncrementalInterpreter::from_declarations(document.0);
         for unit in &units {
-            let SchemaFrozenUnit::Settings {
+            let SchemaFrozenUnit::Settings(comline_core::schema::ir::frozen::unit_items::Settings {
                 name: Some(n),
                 values,
                 ..
-            } = unit
+            }) = unit
             else {
                 continue;
             };

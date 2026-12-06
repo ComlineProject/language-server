@@ -23,6 +23,7 @@ use comline_core::schema::ir::compiler::settings::severity::resolve_diagnostic_o
 use comline_core::schema::ir::compiler::Compile;
 use comline_core::schema::ir::frozen::types::TypeRef;
 use comline_core::schema::ir::frozen::unit::FrozenUnit;
+use comline_core::schema::ir::frozen::unit_items;
 use comline_core::schema::ir::unverified::chain::{Chains, PackageRef, Tails};
 use comline_core::schema::ir::validation;
 use comline_core::settings::{SettingsDict, SettingsSpans};
@@ -822,7 +823,7 @@ fn unseen_in_view(
 
     let mut warnings = vec![];
     for unit in units {
-        let FrozenUnit::Protocol { name, span, .. } = unit else {
+        let FrozenUnit::Protocol(unit_items::Protocol { name, span, .. }) = unit else {
             continue;
         };
         let Some(chains) = protocols.get(name) else {
@@ -899,7 +900,7 @@ pub(crate) fn package_wire(
         .filter(|d| d.dependency.is_none())
         .flat_map(|d| IncrementalInterpreter::from_declarations(d.document.0.clone()))
         .filter_map(|unit| match unit {
-            FrozenUnit::Protocol { parameters, .. } => Some(parameters),
+            FrozenUnit::Protocol(unit_items::Protocol { parameters, .. }) => Some(parameters),
             _ => None,
         })
         .collect();
@@ -2759,13 +2760,13 @@ mod chain_tests {
     }
 
     fn chat() -> Vec<FrozenUnit> {
-        vec![FrozenUnit::Protocol {
+        vec![FrozenUnit::Protocol(unit_items::Protocol {
             docstring: String::new(),
             parameters: vec![],
             name: "Chat".to_string(),
             functions: vec![],
             span: (3, 40),
-        }]
+        })]
     }
 
     #[test]

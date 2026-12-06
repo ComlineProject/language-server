@@ -215,7 +215,7 @@ pub fn check_with(project: &Project, names: &Names, doc: usize) -> ImportCheck {
                             .strip_prefix(&qualified(namespace, ""))
                             .is_some_and(|rest| !rest.contains("::"))
                         {
-                            scope.push(FrozenUnit::Import(text.clone(), None, use_decl.span));
+                            scope.push(FrozenUnit::Import((text.clone(), None, use_decl.span).into()));
                         }
                     }
                 } else {
@@ -307,7 +307,7 @@ pub fn check_with(project: &Project, names: &Names, doc: usize) -> ImportCheck {
             if let (true, Some(span)) = (refused, error.span) {
                 let written = here.source.get(span.0..span.1).unwrap_or_default();
                 if !written.is_empty() && written.split("::").all(is_identifier) {
-                    scope.push(FrozenUnit::Import(written.to_string(), None, span));
+                    scope.push(FrozenUnit::Import((written.to_string(), None, span).into()));
                     stand_ins.insert(written.to_string());
                 }
             }
@@ -792,7 +792,7 @@ fn qualified(namespace: &[String], name: &str) -> String {
 }
 
 fn import(namespace: &[String], name: &str, span: (usize, usize)) -> FrozenUnit {
-    FrozenUnit::Import(qualified(namespace, name), None, span)
+    FrozenUnit::Import((qualified(namespace, name), None, span).into())
 }
 
 #[cfg(test)]
