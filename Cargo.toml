@@ -47,6 +47,10 @@ comline-codegen = { git = "https://github.com/ComlineProject/generation", rev = 
 comline-codegen-rust = { git = "https://github.com/ComlineProject/comline-rust", rev = "4f5b164dbc70467b1be807936b072c9fd328f7ab" }
 comline-codegen-typescript = { git = "https://github.com/ComlineProject/comline-typescript", rev = "2b9e6f7cd869ae655a582f0a27e478c5e064be4f" }
 
+# Document formatting, the same formatter `comline fmt` runs. Pinned to a
+# rev on the same `comline-core` rev as above, so there's one core.
+comline-formatter = { git = "https://github.com/ComlineProject/formatter", rev = "3266040603cf02241fdd1da937799b2522e3f45f" }
+
 # `server`-only.
 tower-lsp = { version = "0.20.0", optional = true }
 tokio = { version = "1.35", features = ["full"], optional = true }
@@ -58,6 +62,8 @@ dashmap = { version = "5.5", optional = true }
 # Re-comment before pushing; CI has no sibling checkout.
 # [patch."https://github.com/ComlineProject/core"]
 # comline-core = { path = "../core/core" }
+# [patch."https://github.com/ComlineProject/formatter"]
+# comline-formatter = { path = "../formatter" }
 
 [profile.release]
 strip = true
