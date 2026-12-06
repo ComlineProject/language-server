@@ -1825,6 +1825,7 @@ encodings = {
             grammar: Some("json".into()),
             calls: None,
             directions: None,
+            facts: BTreeMap::new(),
         };
         if let ConfigUnit::Encoding { calls, .. } = &mut declared {
             *calls = Some("by_name".into());

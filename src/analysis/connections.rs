@@ -25,6 +25,7 @@ use comline_core::schema::ir::compiler::connection_sets as core_sets;
 use comline_core::schema::ir::compiler::interpreter::incremental::IncrementalInterpreter;
 use comline_core::schema::ir::compiler::Compile;
 use comline_core::schema::ir::frozen::unit::{ConfigValue, FrozenUnit};
+use comline_core::schema::ir::frozen::unit_items;
 use comline_core::schema::ir::package_wire::PackageWire;
 use lsp_types::Diagnostic;
 
@@ -518,9 +519,9 @@ pub fn mark_for_gate(source: &str, units: &mut [FrozenUnit]) {
         return;
     }
     for unit in units {
-        if let FrozenUnit::Protocol {
+        if let FrozenUnit::Protocol(unit_items::Protocol {
             name, parameters, ..
-        } = unit
+        }) = unit
         {
             if annotated.contains(name) {
                 parameters.push(FrozenUnit::Property {
@@ -568,9 +569,9 @@ fn run(project: &Project) -> Option<Run> {
             IncrementalInterpreter::from_declarations(doc.document.0.clone())
                 .into_iter()
                 .filter_map(|unit| match unit {
-                    FrozenUnit::Protocol {
+                    FrozenUnit::Protocol(unit_items::Protocol {
                         name, parameters, ..
-                    } => Some((name, parameters)),
+                    }) => Some((name, parameters)),
                     _ => None,
                 })
                 .collect();
