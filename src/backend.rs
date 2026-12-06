@@ -682,25 +682,43 @@ impl LanguageServer for Backend {
     async fn formatting(&self, params: DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {
         let uri = params.text_document.uri;
 
-        // No `is_idp` guard here, deliberately unlike every other handler —
-        // `handlers::formatting`'s brace-depth indentation pass is already
-        // fully language-agnostic (plain line/brace text processing, no
-        // dependency on `.ids`'s grammar types at all), and `.idp` nests
-        // with `{}` the same way `.ids` does, so it applies correctly as-is.
+        // No `is_idp` guard: `comline-formatter` has a style for `.idp` too.
         if is_comline_toml(&uri) {
-            return Ok(None); // TOML, not braces
+            return Ok(None); // TOML, not Comline
         }
+        let language = if is_idp(&uri) { comline_formatter::Language::Package } else { comline_formatter::Language::Schema };
         tracing::debug!("Format request for {}", uri);
 
         let Some(document) = self.documents.get(&uri) else {
             return Ok(None);
         };
+        let text = document.text.clone();
+        drop(document);
 
-        // Use our formatting handler
+        // The nearest `format.idf` or `comline-format.kdl` above the file, or
+        // the defaults. A broken one is said, not guessed around.
+        let config = match file_dir(&uri) {
+            Some(dir) => comline_formatter::config::for_dir(&dir),
+            None => Ok(comline_formatter::config::Config::default()),
+        };
+        let config = match config {
+            Ok(config) => config,
+            Err(error) => {
+                self.client.show_message(MessageType::ERROR, format!("Formatting: {error}")).await;
+                return Ok(None);
+            }
+        };
+
         use crate::handlers::formatting;
-        let edits = formatting::format_document(&document.text);
-
-        Ok((!edits.is_empty()).then_some(edits))
+        match formatting::format_document(&text, language, &config.settings()) {
+            Ok(edits) => Ok((!edits.is_empty()).then_some(edits)),
+            // A syntax error is already a diagnostic; a rule conflict isn't.
+            Err(comline_formatter::Error::Syntax(_)) => Ok(None),
+            Err(error) => {
+                self.client.show_message(MessageType::ERROR, format!("Formatting: {error}")).await;
+                Ok(None)
+            }
+        }
     }
 
     async fn rename(&self, params: RenameParams) -> Result<Option<WorkspaceEdit>> {

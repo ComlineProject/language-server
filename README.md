@@ -17,10 +17,11 @@ A Language Server Protocol (LSP) implementation for [Comline](https://github.com
 - **Go to Definition / Find References / Rename** - Across files, following each file's `use` statements; rename updates `use` lines and leaves `as` aliases alone
 - **Auto-Completion** - Context-aware code suggestions (keywords, primitives, user and imported types, `@annotation` keys, `use` paths); types from other files that aren't imported yet add their `use` line
 - **Semantic Tokens** - Comline syntax highlighting from a shared lexer
+- **Document Formatting** - `.ids` and `.idp`, with [comline-formatter](https://github.com/ComlineProject/formatter), the same as `comline fmt`, and the nearest `format.idf` or `comline-format.kdl` above the file. A broken config or two of its rules disagreeing is shown as an error; a file that doesn't parse is left alone
 
 ### 🚧 Rougher / next
 
-- Code Formatting, Signature Help — present but thin
+- Signature Help — present but thin
 - `std::` imports aren't checked (std isn't part of a build yet either)
 
 ## Library
@@ -315,7 +316,7 @@ The server advertises the following capabilities:
 - **References Provider** - Find all references, across files
 - **Document Symbol Provider** - Outline view
 - **Workspace Symbol Provider** - Global symbol search
-- **Document Formatting** - Auto-formatting
+- **Document Formatting** - Whole-document formatting with `comline-formatter`
 - **Rename Provider** - Symbol renaming across files, with prepare-rename
 - **Code Action Provider** - Quick fixes (add a missing `use`, apply an unresolved import's "did you mean", accept a dependency's `@unverified` protocols in `config.idp`)
 - **Semantic Tokens** - Enhanced highlighting
@@ -325,6 +326,7 @@ The server advertises the following capabilities:
 
 - **tower-lsp** - LSP protocol framework
 - **comline-core** - Comline parser and AST
+- **comline-formatter** - Document formatting
 - **rust-sitter** - Parser infrastructure
 - **tokio** - Async runtime
 - **dashmap** - Concurrent hashmap for document storage
@@ -335,8 +337,7 @@ The server advertises the following capabilities:
 Contributions are welcome! Areas for improvement:
 
 1. **Signature Help** - Function argument hints
-2. **Formatting** - A fuller Comline code formatter
-3. **Code Actions** - More quick fixes and refactorings
+2. **Code Actions** - More quick fixes and refactorings
 
 ## License
 

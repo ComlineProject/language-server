@@ -1,132 +1,74 @@
-// Formatting handler - formats Comline code
+// Formatting handler - formats Comline code with `comline-formatter`
 
+use comline_formatter::{Language, Settings};
 use lsp_types::{Position, Range, TextEdit};
 
-/// Format an entire document. Shared by `.ids` and `.idp` (see
-/// `backend.rs::formatting`, the only handler with no `is_idp` guard) —
-/// `basic_format` below is plain brace-depth text processing with no
-/// dependency on `.ids`'s grammar types, and `.idp` nests with `{}` the
-/// same way `.ids` does, so it applies correctly to both unchanged.
-pub fn format_document(source: &str) -> Vec<TextEdit> {
-    // Basic formatting: normalize whitespace and indentation
-    let formatted = basic_format(source);
-
-    // Return a single edit that replaces entire document
+/// Format a whole `.ids` or `.idp` document with `settings` (the server finds
+/// them from the document's config file; the analysis library has no file
+/// system and passes the defaults). One edit replacing the document, or
+/// none when it's already formatted. A document that doesn't parse, or where
+/// two of the config's rules disagree, is left alone: the error says why.
+pub fn format_document(source: &str, language: Language, settings: &Settings) -> Result<Vec<TextEdit>, comline_formatter::Error> {
+    let formatted = comline_formatter::format(source, language, settings)?;
     if formatted == source {
-        vec![] // No changes needed
-    } else {
-        vec![TextEdit {
-            range: Range {
-                start: Position::new(0, 0),
-                end: Position::new(u32::MAX, u32::MAX), // End of document
-            },
-            new_text: formatted,
-        }]
+        return Ok(vec![]);
     }
-}
-
-/// Basic formatting logic
-fn basic_format(source: &str) -> String {
-    let mut result = String::new();
-    let mut indent_level: u32 = 0;
-    const INDENT: &str = "    "; // 4 spaces
-
-    for line in source.lines() {
-        let trimmed = line.trim();
-
-        // Skip empty lines
-        if trimmed.is_empty() {
-            result.push('\n');
-            continue;
-        }
-
-        // A full-line comment is text: a `{` or `}` in one (a code example in a
-        // `///` or `//!` doc) doesn't change the nesting.
-        let code = !trimmed.starts_with("//");
-
-        // Decrease indent before closing brace
-        if code && trimmed.starts_with('}') {
-            indent_level = indent_level.saturating_sub(1);
-        }
-
-        result.push_str(&INDENT.repeat(indent_level as usize));
-        result.push_str(trimmed);
-        result.push('\n');
-
-        // Increase indent after opening brace
-        if code && trimmed.ends_with('{') {
-            indent_level += 1;
-        }
-    }
-
-    result
+    Ok(vec![TextEdit {
+        range: Range {
+            start: Position::new(0, 0),
+            end: Position::new(u32::MAX, u32::MAX), // End of document
+        },
+        new_text: formatted,
+    }])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn format(source: &str, language: Language) -> String {
+        let edits = format_document(source, language, &Settings::default()).unwrap();
+        edits.first().map_or(source.to_string(), |edit| edit.new_text.clone())
+    }
+
     #[test]
-    fn braces_in_full_line_comments_do_not_change_the_indentation() {
+    fn a_schema_gets_the_default_style() {
+        assert_eq!(
+            format("struct   User {\nname :string\n        age: u8 }", Language::Schema),
+            "struct User {\n    name: string\n    age: u8\n}\n"
+        );
+    }
+
+    #[test]
+    fn braces_in_comments_and_docs_are_text() {
         // A doc example with a `{` at the end of a line used to indent
         // everything after it, since its `}` never closed anything.
         let source = "//! Example:\n//!\n//!     struct A {\n//!         id: u64\n//!     }\n\n/// See `{`\nstruct B {\nid: u64\n}\n";
         assert_eq!(
-            basic_format(source),
+            format(source, Language::Schema),
             "//! Example:\n//!\n//!     struct A {\n//!         id: u64\n//!     }\n\n/// See `{`\nstruct B {\n    id: u64\n}\n"
         );
+    }
 
-        // Inside a block a comment is indented with it, and still doesn't nest.
+    #[test]
+    fn a_package_config_gets_its_own_style() {
         assert_eq!(
-            basic_format("struct B {\n// note {\nid: u64\n}\n"),
-            "struct B {\n    // note {\n    id: u64\n}\n"
+            format("congregation test\ncode_generation = {\nlanguages = {\nrust#1.85.0 = {}\n}\n}", Language::Package),
+            "congregation test\ncode_generation = {\n    languages = {\n        rust#1.85.0 = {}\n    }\n}\n"
         );
     }
 
     #[test]
-    fn test_format_struct() {
-        let source = "struct User {\nname: string\nage: i32\n}";
-        let formatted = basic_format(source);
-
-        assert!(formatted.contains("    name: string"));
-        assert!(formatted.contains("    age: i32"));
+    fn a_formatted_document_needs_no_edit() {
+        let schema = "struct User {\n    name: string\n}\n";
+        assert!(format_document(schema, Language::Schema, &Settings::default()).unwrap().is_empty());
+        let package = "congregation test\nspecification_version = 1\n\ncode_generation = {\n    languages = {\n        rust#1.85.0 = {}\n    }\n}\n";
+        assert!(format_document(package, Language::Package, &Settings::default()).unwrap().is_empty());
     }
 
     #[test]
-    fn test_format_nested() {
-        let source = "protocol API {\nfunction test() -> bool;\n}";
-        let formatted = basic_format(source);
-
-        assert!(formatted.contains("    function test()"));
-    }
-
-    #[test]
-    fn test_format_no_changes() {
-        let source = "struct User {\n    name: string\n}\n";
-        let edits = format_document(source);
-
-        // Should return no edits if already formatted
-        assert!(edits.is_empty() || edits[0].new_text == source);
-    }
-
-    #[test]
-    fn test_format_idp() {
-        // `.idp` nests with `{}` the same way `.ids` does — same formatter,
-        // no `.idp`-specific logic needed.
-        let source =
-            "congregation test\ncode_generation = {\nlanguages = {\nrust#1.85.0 = {}\n}\n}";
-        let formatted = basic_format(source);
-
-        assert!(formatted.contains("    languages = {"));
-        assert!(formatted.contains("        rust#1.85.0 = {}"));
-    }
-
-    #[test]
-    fn test_format_idp_already_formatted_is_a_no_op() {
-        let source =
-            "congregation test\nspecification_version = 1\n\ncode_generation = {\n    languages = {\n        rust#1.85.0 = {}\n    }\n}\n";
-        let edits = format_document(source);
-
-        assert!(edits.is_empty() || edits[0].new_text == source);
+    fn a_document_that_doesnt_parse_is_left_alone() {
+        let error = format_document("struct A {\n    b u8\n}\n", Language::Schema, &Settings::default()).unwrap_err();
+        assert!(matches!(error, comline_formatter::Error::Syntax(_)), "{error:?}");
     }
 }
