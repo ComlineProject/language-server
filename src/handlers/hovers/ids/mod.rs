@@ -24,7 +24,7 @@ use comline_core::schema::idl::module_docs::summary;
 use comline_core::schema::idl::size::{self, Range, SizeLookup, SizeTarget, Sizes};
 use comline_core::schema::idl::vocabulary;
 use comline_core::schema::ir::compiler::import_resolver::ResolvedImport;
-use comline_core::encodings::{official, EncodingKind};
+use comline_core::wire::{official, WireKind};
 use comline_core::schema::ir::compiler::interpreter::incremental::IncrementalInterpreter;
 use comline_core::schema::ir::compiler::Compile;
 use comline_core::settings::catalog;
@@ -310,10 +310,10 @@ struct SizeFormat {
 /// format that has size rules. A format of the package's own declaring has
 /// none, so isn't shown.
 fn size_formats(own: &str) -> Vec<SizeFormat> {
-    let mut names: Vec<&'static str> = official::resolve(EncodingKind::Format, own)
+    let mut names: Vec<&'static str> = official::resolve(WireKind::Format, own)
         .into_iter()
         .collect();
-    for name in official::names(EncodingKind::Format) {
+    for name in official::names(WireKind::Format) {
         if !names.contains(&name) {
             names.push(name);
         }
@@ -388,7 +388,7 @@ fn render_range(range: Range) -> String {
     }
 }
 
-/// One bullet per format: `- packed@1: 9–137 B`.
+/// One bullet per format: `- comline.packed@1: 9–137 B`.
 fn render_format_ranges(ranges: &[(&str, Range)]) -> String {
     ranges
         .iter()

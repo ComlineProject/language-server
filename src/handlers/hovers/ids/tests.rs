@@ -27,8 +27,8 @@ struct User {
         let hover = hover_at(source, 0, 8).expect("hover should resolve");
         let text = hover_text(hover);
         // The package's own format first, then the other official ones.
-        assert!(text.contains("packed@1: 8 B"), "got: {text}");
-        let packed = text.find("packed@1:").expect("packed line");
+        assert!(text.contains("comline.packed@1: 8 B"), "got: {text}");
+        let packed = text.find("comline.packed@1:").expect("packed line");
         let json = text.find("json@1:").expect("json line");
         let msgpack = text.find("msgpack@1:").expect("msgpack line");
         assert!(packed < json && packed < msgpack, "got: {text}");
@@ -42,7 +42,7 @@ struct User {
         // Hover over "Note" on line 0.
         let hover = hover_at(source, 0, 7).expect("hover should resolve");
         let text = hover_text(hover);
-        assert!(text.contains("packed@1: 1 B\u{2013}unbounded"), "got: {text}");
+        assert!(text.contains("comline.packed@1: 1 B\u{2013}unbounded"), "got: {text}");
     }
 
     #[test]
@@ -52,7 +52,7 @@ struct User {
         let hover = hover_at(source, 0, 8).expect("hover should resolve");
         let text = hover_text(hover);
         // Absent (a tag byte), or the tag and the `u64`.
-        assert!(text.contains("packed@1: 1\u{2013}9 B"), "got: {text}");
+        assert!(text.contains("comline.packed@1: 1\u{2013}9 B"), "got: {text}");
     }
 
     #[test]
@@ -97,7 +97,7 @@ struct User {
         assert!(text.contains("3 fields"), "got: {text}");
         assert!(text.contains("optional: no"), "got: {text}");
         // `string` is unbounded.
-        assert!(text.contains("packed@1: 1 B\u{2013}unbounded"), "got: {text}");
+        assert!(text.contains("comline.packed@1: 1 B\u{2013}unbounded"), "got: {text}");
     }
 
     #[test]
@@ -107,7 +107,7 @@ struct User {
         // Hover over "test" (the `bool` field, 1 byte wide) on line 3.
         let hover = hover_at(source, 3, 6).expect("hover should resolve");
         let text = hover_text(hover);
-        assert!(text.contains("packed@1: 1 B"), "got: {text}");
+        assert!(text.contains("comline.packed@1: 1 B"), "got: {text}");
     }
 
     #[test]
@@ -116,7 +116,7 @@ struct User {
         // Hover over "Flag" on line 0.
         let hover = hover_at(source, 0, 8).expect("hover should resolve");
         let text = hover_text(hover);
-        assert!(text.contains("packed@1: 1 B"), "got: {text}");
+        assert!(text.contains("comline.packed@1: 1 B"), "got: {text}");
     }
 
     #[test]
@@ -132,12 +132,12 @@ struct User {
     }
 
     #[test]
-    fn hover_on_framing_annotation_shows_its_default() {
-        let source = "@framing = \"jsonrpc\"\nprotocol Thing {\n}\n";
+    fn hover_on_envelope_annotation_shows_its_default() {
+        let source = "@envelope = \"jsonrpc\"\nprotocol Thing {\n}\n";
         let hover = hover_at(source, 0, 3).expect("hover should resolve");
         let text = hover_text(hover);
-        assert!(text.contains("@framing"), "got: {text}");
-        assert!(text.contains("datagram@2"), "got: {text}");
+        assert!(text.contains("@envelope"), "got: {text}");
+        assert!(text.contains("comline.call@2"), "got: {text}");
     }
 
     #[test]
@@ -218,7 +218,7 @@ struct User {
         assert!(text.contains("optional: yes"), "got: {text}");
         // Optional is absent or the `u64`: the field's own range, not the
         // type's (`range_of_field`).
-        assert!(text.contains("packed@1: 1\u{2013}9 B"), "got: {text}");
+        assert!(text.contains("comline.packed@1: 1\u{2013}9 B"), "got: {text}");
     }
 
     #[test]
@@ -385,11 +385,11 @@ protocol Chat {
         };
 
         let text = hover_on("struct S {\n    m: Message\n}\n", 0);
-        assert!(!text.contains("packed@1"), "got: {text}");
+        assert!(!text.contains("comline.packed@1"), "got: {text}");
         assert!(!text.contains("json@1"), "got: {text}");
 
         let text = hover_on("use package::types::Message\n\nstruct S {\n    m: Message\n}\n", 2);
-        assert!(text.contains("packed@1: 8 B"), "got: {text}");
+        assert!(text.contains("comline.packed@1: 8 B"), "got: {text}");
     }
 
     /// The package's own format comes first, whichever it is, and the
@@ -398,8 +398,8 @@ protocol Chat {
     fn the_packages_own_format_is_shown_first() {
         let names =
             |own: &str| -> Vec<&str> { size_formats(own).into_iter().map(|f| f.name).collect() };
-        let default = names("packed@1");
-        assert_eq!(default[0], "packed@1");
+        let default = names("comline.packed@1");
+        assert_eq!(default[0], "comline.packed@1");
         assert!(default.contains(&"json@1") && default.contains(&"msgpack@1"));
 
         let json = names("json@1");
@@ -407,7 +407,7 @@ protocol Chat {
         assert_eq!(json.len(), default.len());
 
         // Not an official format, so no rules: the official ones, in order.
-        assert_eq!(names("custom@1"), names("packed@1")[..].to_vec());
+        assert_eq!(names("custom@1"), names("comline.packed@1")[..].to_vec());
     }
 
     #[test]
@@ -426,7 +426,7 @@ protocol Chat {
         .map(hover_text)
         .expect("hover should resolve");
         let json = text.find("json@1:").expect("json line");
-        let packed = text.find("packed@1:").expect("packed line");
+        let packed = text.find("comline.packed@1:").expect("packed line");
         assert!(json < packed, "got: {text}");
     }
 
@@ -453,10 +453,10 @@ protocol Chat {
                 .unwrap_or_default()
         };
         let text = hover("enum Color {\n    Red\n    Green\n}\n", 0, 6);
-        assert!(text.contains("packed@1: 1 B"), "got: {text}");
+        assert!(text.contains("comline.packed@1: 1 B"), "got: {text}");
 
         let text = hover("const LIMIT: u32 = 10\n", 0, 7);
-        assert!(text.contains("packed@1: 4 B"), "got: {text}");
+        assert!(text.contains("comline.packed@1: 4 B"), "got: {text}");
     }
 
     /// A std validator nothing imports: no signature, no docs.
@@ -506,7 +506,7 @@ protocol Chat {
         let text = hover_text(hover);
         // Sized in no format: nothing said, not a number.
         assert!(text.contains("struct A"), "got: {text}");
-        assert!(!text.contains("packed@1"), "got: {text}");
+        assert!(!text.contains("comline.packed@1"), "got: {text}");
     }
 
     #[test]
@@ -1030,7 +1030,7 @@ protocol Chat {
         // though the preset's own written value always wins at its own
         // key regardless of what the package says (last-write-wins merge).
         let source = "settings Strict {\n    validators.StringBounds.allowed = false\n}\n";
-        let manifest = "congregation acme\nspecification_version = 1\nsettings = {\n    annotations = {\n        framing = {\n            allowed = true\n        }\n    }\n}\n";
+        let manifest = "congregation acme\nspecification_version = 1\nsettings = {\n    annotations = {\n        envelope = {\n            allowed = true\n        }\n    }\n}\n";
         let schema_uri = Url::parse("file:///test.ids").unwrap();
         let manifest_uri = Url::parse("file:///config.idp").unwrap();
 
@@ -1207,7 +1207,7 @@ mod connection_sets {
         get_hover_info_with_project(ops, &uri, position, &others).map(hover_text)
     }
 
-    const MANIFEST: &str = "congregation app\nspecification_version = 1\nhandshake = \"comline@2\"\n";
+    const MANIFEST: &str = "congregation app\nspecification_version = 1\nwire = { handshake = \"comline.handshake@2\" }\n";
     const OPS: &str = "@connection = admin\nprotocol Ops {\n    function restart();\n}\n";
 
     #[test]
@@ -1217,8 +1217,8 @@ mod connection_sets {
         assert!(text.contains("`admin_connection` (`AdminConnection`)"), "{text}");
         // The file's own protocol and the other file's.
         assert!(text.contains("`Health`, `Ops`") || text.contains("`Ops`, `Health`"), "{text}");
-        assert!(text.contains("**framing:** `datagram@3` (the package's)"), "{text}");
-        assert!(text.contains("**handshake:** `comline@2` (the package's)"), "{text}");
+        assert!(text.contains("**envelope:** `comline.call@3` (the package's)"), "{text}");
+        assert!(text.contains("**handshake:** `comline.handshake@2` (the package's)"), "{text}");
     }
 
     #[test]

@@ -415,11 +415,11 @@ fn settings_completions_are_sourced_from_the_catalog_as_snippets() {
 #[test]
 fn a_value_of_several_forms_inserts_the_plainest_and_a_dictionary_its_required_keys() {
     use comline_core::config_value::DictKey;
-    // `@framing` takes a name or a dictionary; the name is what's typed.
-    let framing = annotations::lookup("framing").unwrap();
+    // `@envelope` takes a name or a dictionary; the name is what's typed.
+    let envelope = annotations::lookup("envelope").unwrap();
     assert_eq!(
-        annotation_insert_text(framing).as_deref(),
-        Some("framing = \"${1|jsonrpc,datagram,datagram@2,datagram@3|}\"$0")
+        annotation_insert_text(envelope).as_deref(),
+        Some("envelope = \"${1|jsonrpc,comline.call@1,comline.call@2,comline.call@3|}\"$0")
     );
     const KEYS: &[DictKey] = &[
         DictKey {
@@ -444,40 +444,40 @@ fn a_value_of_several_forms_inserts_the_plainest_and_a_dictionary_its_required_k
     );
 }
 #[test]
-fn framing_is_marked_forbidden_in_a_default_package() {
-    // The built-in default forbids `@framing`, so the editor used to
+fn envelope_is_marked_forbidden_in_a_default_package() {
+    // The built-in default forbids `@envelope`, so the editor used to
     // suggest an annotation that produces a hard build error the
     // moment it is accepted.
     let source = "@\nprotocol Thing {\n}\n";
     let completions = completions_at(source, 0, 1);
-    let framing = completions
+    let envelope = completions
         .iter()
-        .find(|c| c.label == "framing")
-        .expect("framing should still be offered, just marked");
+        .find(|c| c.label == "envelope")
+        .expect("envelope should still be offered, just marked");
     assert!(
-        framing
+        envelope
             .detail
             .as_deref()
             .unwrap_or_default()
             .contains("forbidden here by"),
         "got: {:?}",
-        framing.detail
+        envelope.detail
     );
     assert_eq!(
-        framing.tags,
+        envelope.tags,
         Some(vec![lsp_types::CompletionItemTag::DEPRECATED])
     );
 }
 #[test]
-fn framing_is_unmarked_once_the_schema_allows_it() {
+fn envelope_is_unmarked_once_the_schema_allows_it() {
     let source = "@\nprotocol Thing {\n}\n\n\
-                  settings {\n    annotations.framing.allowed = true\n}\n";
+                  settings {\n    annotations.envelope.allowed = true\n}\n";
     let completions = completions_at(source, 0, 1);
-    let framing = completions
+    let envelope = completions
         .iter()
-        .find(|c| c.label == "framing")
+        .find(|c| c.label == "envelope")
         .expect("offered");
-    assert_eq!(framing.tags, None, "got: {:?}", framing.detail);
+    assert_eq!(envelope.tags, None, "got: {:?}", envelope.detail);
 }
 #[test]
 fn an_ordinary_annotation_is_not_marked() {
@@ -574,7 +574,7 @@ fn handshakes_dictionary_form_is_offered_with_every_parameter() {
     let info = annotations::lookup("handshake").expect("handshake is an annotation");
     let plain = annotation_insert_text(info).unwrap();
     assert!(
-        plain.starts_with("handshake = \"${1|") && plain.contains("comline@2"),
+        plain.starts_with("handshake = \"${1|") && plain.contains("comline.handshake@2"),
         "{plain}"
     );
     let dict = dict_form_insert_text(info).expect("handshake has a dictionary form");
@@ -599,13 +599,13 @@ fn handshakes_dictionary_form_is_offered_with_every_parameter() {
     assert_eq!(dict_form_insert_text(deprecated), None);
 }
 #[test]
-fn framings_choice_list_comes_from_core_not_a_local_copy() {
-    // This used to be a hardcoded `jsonrpc,datagram` here. Core is the
+fn envelopes_choice_list_comes_from_core_not_a_local_copy() {
+    // This used to be a hardcoded list here. Core is the
     // authority on the set, so the two cannot drift.
     let info = annotations::for_scope(AnnotationScope::Leading)
-        .find(|i| i.key == "framing")
-        .expect("framing is a protocol annotation");
-    let snippet = annotation_insert_text(info).expect("framing takes a value");
+        .find(|i| i.key == "envelope")
+        .expect("envelope is a protocol annotation");
+    let snippet = annotation_insert_text(info).expect("envelope takes a value");
     for spelling in config_value::spellings(&info.value) {
         assert!(
             snippet.contains(spelling),
@@ -635,7 +635,7 @@ fn above_a_type_alias_validators_and_deprecated_are_offered() {
         labels.iter().any(|l| l.contains("deprecated")),
         "{labels:?}"
     );
-    assert!(!labels.iter().any(|l| l.contains("framing")), "{labels:?}");
+    assert!(!labels.iter().any(|l| l.contains("envelope")), "{labels:?}");
 }
 #[test]
 fn above_a_struct_validators_are_not_offered() {
@@ -644,7 +644,7 @@ fn above_a_struct_validators_are_not_offered() {
         !labels.iter().any(|l| l.contains("validators")),
         "{labels:?}"
     );
-    assert!(labels.iter().any(|l| l.contains("framing")), "{labels:?}");
+    assert!(labels.iter().any(|l| l.contains("envelope")), "{labels:?}");
 }
 #[test]
 fn a_marker_annotation_inserts_no_value_half() {
@@ -706,7 +706,7 @@ fn annotation_on_a_field_offers_validators() {
     assert!(completions.iter().any(|c| c.label == "validators"));
     // Function/leading-only keys shouldn't leak into field scope.
     assert!(!completions.iter().any(|c| c.label == "timeout_ms"));
-    assert!(!completions.iter().any(|c| c.label == "framing"));
+    assert!(!completions.iter().any(|c| c.label == "envelope"));
 }
 #[test]
 fn annotation_on_a_function_offers_timeout_ms_and_idempotent() {
@@ -724,10 +724,10 @@ fn annotation_on_a_function_offers_timeout_ms_and_idempotent() {
     assert!(idempotent.insert_text.is_none());
 }
 #[test]
-fn annotation_at_top_level_offers_framing() {
+fn annotation_at_top_level_offers_envelope() {
     let source = "@";
     let completions = completions_at(source, 0, 1);
-    assert!(completions.iter().any(|c| c.label == "framing"));
+    assert!(completions.iter().any(|c| c.label == "envelope"));
     assert!(!completions.iter().any(|c| c.label == "validators"));
     assert!(!completions.iter().any(|c| c.label == "timeout_ms"));
 }
@@ -1409,7 +1409,7 @@ fn a_set_names_its_protocols() {
 
 #[test]
 fn other_annotations_are_not_given_set_names() {
-    let labels = connection_labels("@framing = ");
+    let labels = connection_labels("@envelope = ");
     assert!(!labels.contains(&"admin".to_string()), "{labels:?}");
     let labels = connection_labels("@connection_pool = ");
     assert!(!labels.contains(&"admin".to_string()), "{labels:?}");

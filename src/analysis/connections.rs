@@ -1,6 +1,6 @@
 //! Named connection sets (core#300): `@connection = admin` puts a protocol in
 //! a set that runs on a connection of its own, and `config.idp`'s
-//! `connections` table gives a set encodings of its own.
+//! `connections` table gives a set a wire of its own.
 //!
 //! Two halves:
 //!
@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 
 use comline_core::package::config::idl::grammar::Value;
-use comline_core::package::config::ir::interpreter::freezing::{connections_table, SetEncodings};
+use comline_core::package::config::ir::interpreter::freezing::{connections_table, SetWire};
 use comline_core::schema::idl::grammar::Declaration;
 use comline_core::schema::ir::compiler::connection_sets as core_sets;
 use comline_core::schema::ir::compiler::interpreter::incremental::IncrementalInterpreter;
@@ -255,17 +255,17 @@ pub fn annotated_protocols(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// A set `config.idp`'s `connections` states encodings for.
+/// A set `config.idp`'s `connections` states a wire for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableEntry {
     pub name: String,
     /// Its key in `config.idp`.
     pub span: (usize, usize),
-    pub encodings: SetEncodings,
+    pub wire: SetWire,
 }
 
 /// The entries of the `connections` table `manifest` writes, as far as the
-/// text parses. Their encodings are those core reads; an entry core can't
+/// text parses. Their wire is what core reads; an entry core can't
 /// read (the build says why) is there without any.
 pub fn declared_table(manifest: &str) -> Vec<TableEntry> {
     let Some(congregation) = parser::parse_congregation(manifest) else {
@@ -292,15 +292,15 @@ pub fn declared_table(manifest: &str) -> Vec<TableEntry> {
                 .get(start..)
                 .is_some_and(|rest| rest.starts_with('"'));
             let end = start + name.len() + if quoted { 2 } else { 0 };
-            let encodings = stated
+            let wire = stated
                 .iter()
                 .find(|(known, _)| *known == name)
-                .map(|(_, encodings)| encodings.clone())
+                .map(|(_, wire)| wire.clone())
                 .unwrap_or_default();
             TableEntry {
                 name,
                 span: (start, end),
-                encodings,
+                wire,
             }
         })
         .collect()
@@ -391,20 +391,20 @@ pub fn sets_of<S: ProjectSource>(active: Option<(&str, Option<usize>)>, files: &
 pub struct Effective {
     /// `wire.format`, only where the set states it.
     pub format: Option<String>,
-    pub framing: String,
-    pub framing_own: bool,
+    pub envelope: String,
+    pub envelope_own: bool,
     /// The handshake, with the parameters written with it.
     pub handshake: String,
     pub handshake_own: bool,
 }
 
-/// The encodings `set` runs on: its own, in `connections`, else the
-/// package's `wire` and `handshake`.
+/// The wire `set` runs on: its own, in `connections`, else the
+/// package's `wire`.
 pub fn effective(set: &Set, wire: &PackageWire) -> Effective {
-    let stated = set.entry.as_ref().map(|entry| &entry.encodings);
-    let (framing, framing_own) = match stated.and_then(|s| s.framing.clone()) {
-        Some(framing) => (framing, true),
-        None => (wire.framing.clone(), false),
+    let stated = set.entry.as_ref().map(|entry| &entry.wire);
+    let (envelope, envelope_own) = match stated.and_then(|s| s.envelope.clone()) {
+        Some(envelope) => (envelope, true),
+        None => (wire.envelope.clone(), false),
     };
     let (name, params, handshake_own) = match stated.and_then(|s| s.handshake.as_ref()) {
         Some((name, params)) => (name.clone(), params.clone(), true),
@@ -418,14 +418,14 @@ pub fn effective(set: &Set, wire: &PackageWire) -> Effective {
     };
     Effective {
         format: stated.and_then(|s| s.format.clone()),
-        framing,
-        framing_own,
+        envelope,
+        envelope_own,
         handshake,
         handshake_own,
     }
 }
 
-/// The package's framing and handshake, as `config.idp` and its protocols
+/// The package's envelope and handshake, as `config.idp` and its protocols
 /// settle them. `None` with no manifest core can read.
 pub fn wire_of(project: &Project) -> Option<PackageWire> {
     project
@@ -595,14 +595,14 @@ fn run(project: &Project) -> Option<Run> {
         .map(|&i| project.docs[i].namespace.clone())
         .collect();
     let table = project.connection_table();
-    let encodings = project.encodings_for(own[0]);
+    let wire_entries = project.wire_entries_for(own[0]);
     let findings = core_sets::check(
         &protocols,
         &core_sets::Package {
             wire: &wire,
             table: &table,
             schemas: &schemas,
-            encodings: &encodings,
+            wire_entries: &wire_entries,
         },
     );
     Some(Run {
@@ -646,7 +646,7 @@ fn narrowed(
         }
         "connection::bad-set-name"
         | "connection::name-taken"
-        | "connection::unsupported-encoding"
+        | "connection::unsupported-wire"
             if finding.message.starts_with("set `") =>
         {
             // The set the message is about: "set `admin` ...".
@@ -814,7 +814,7 @@ mod tests {
                  @connection = [admin, public]\nprotocol Health {\n    function b();\n}\n";
         let table = declared_table(
             "congregation app\nspecification_version = 1\n\
-             connections = { reports = { wire = { framing = \"datagram@3\" } } }\n",
+             connections = { reports = { wire = { envelope = \"comline.call@3\" } } }\n",
         );
         let sets = package_sets(written(a), &table);
         let summary: Vec<(&str, Vec<&str>, bool)> = sets
@@ -836,25 +836,25 @@ mod tests {
             ]
         );
         assert_eq!(
-            sets[2].entry.as_ref().unwrap().encodings.framing.as_deref(),
-            Some("datagram@3")
+            sets[2].entry.as_ref().unwrap().wire.envelope.as_deref(),
+            Some("comline.call@3")
         );
     }
 
     #[test]
     fn a_table_entry_is_found_at_its_key() {
         let manifest = "congregation app\nspecification_version = 1\n\
-                        connections = {\n    admin = { handshake = { name = \"comline@2\" } }\n}\n";
+                        connections = {\n    admin = { wire = { handshake = { name = \"comline.handshake@2\" } } }\n}\n";
         let table = declared_table(manifest);
         assert_eq!(table.len(), 1);
         assert_eq!(&manifest[table[0].span.0..table[0].span.1], "admin");
         assert_eq!(
             table[0]
-                .encodings
+                .wire
                 .handshake
                 .as_ref()
                 .map(|(n, _)| n.as_str()),
-            Some("comline@2")
+            Some("comline.handshake@2")
         );
     }
 }

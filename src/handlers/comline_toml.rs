@@ -9,25 +9,25 @@ use lsp_types::{
 };
 use serde_json::Value as Json;
 
-use crate::analysis::comline_toml::{self as toml, Context, KnownEncoding};
+use crate::analysis::comline_toml::{self as toml, Context, KnownWireEntry};
 use crate::analysis::generation;
 use crate::handlers::markdown;
 use crate::util::{
     byte_range_to_lsp_range, file_edit, matching_brace, position_to_offset,
 };
 
-/// Hover: a key's description from the schema; for an `encodings` key, the
-/// encoding's declaration.
+/// Hover: a key's description from the schema; for a `wire` key, the
+/// wire entry's declaration.
 pub fn hover(text: &str, position: Position, context: &Context) -> Option<Hover> {
     let offset = position_to_offset(text, position)?;
     let analysis = toml::analyse(text);
     let entry = analysis.entry_at(offset)?;
     let on_key = entry.key.0 <= offset && offset <= entry.key.1;
-    let value = if toml::is_encoding_key(&entry.path) {
+    let value = if toml::is_wire_key(&entry.path) {
         let name = entry.path.last()?;
-        match context.encoding(name) {
-            Some(encoding) => toml::describe_encoding(&encoding),
-            None => format!("**`{name}`** - no package in view declares this encoding"),
+        match context.wire_entry(name) {
+            Some(entry) => toml::describe_wire_entry(&entry),
+            None => format!("**`{name}`** - no package in view declares this wire entry"),
         }
     } else {
         let key = entry.path.last()?;
@@ -100,7 +100,7 @@ fn block_language(lines: &[&str], line: usize) -> Option<String> {
 }
 
 /// Completion at `position`: keys at each level (with their descriptions),
-/// enum values, `language` from config.idp, and `encodings` keys from the
+/// enum values, `language` from config.idp, and `wire` keys from the
 /// declarations in view.
 pub fn completion(text: &str, position: Position, context: &Context) -> Vec<CompletionItem> {
     let lines: Vec<&str> = text.split('\n').collect();
@@ -112,7 +112,7 @@ pub fn completion(text: &str, position: Position, context: &Context) -> Vec<Comp
     let trimmed = before.trim_start();
 
     if trimmed.starts_with('[') {
-        return ["generate", "generate.target", "generate.encodings"]
+        return ["generate", "generate.target", "generate.wire"]
             .iter()
             .map(|name| CompletionItem {
                 label: name.to_string(),
@@ -126,13 +126,13 @@ pub fn completion(text: &str, position: Position, context: &Context) -> Vec<Comp
     let language = block_language(&lines, line_index)
         .or_else(|| context.languages.first().map(|d| d.language.clone()));
 
-    // Inside `encodings = { ... }` on this line: its keys.
+    // Inside `wire = { ... }` on this line: its keys.
     if let Some((key, rest)) = trimmed.split_once('=') {
         let key = key.trim();
-        if key == "encodings" && rest.contains('{') {
+        if key == "wire" && rest.contains('{') {
             let tail = rest.rsplit(['{', ',']).next().unwrap_or_default();
             if !tail.contains('=') {
-                return encoding_items(context, language.as_deref(), true);
+                return wire_items(context, language.as_deref(), true);
             }
             return vec![];
         }
@@ -175,8 +175,8 @@ pub fn completion(text: &str, position: Position, context: &Context) -> Vec<Comp
     }
 
     // A key.
-    if matches!(path.last().map(String::as_str), Some("encodings")) {
-        return encoding_items(context, language.as_deref(), false);
+    if matches!(path.last().map(String::as_str), Some("wire")) {
+        return wire_items(context, language.as_deref(), false);
     }
     toml::keys_at(&path)
         .into_iter()
@@ -191,14 +191,14 @@ pub fn completion(text: &str, position: Position, context: &Context) -> Vec<Comp
         .collect()
 }
 
-/// One item per encoding in view, its value the declaring package's
+/// One item per wire entry in view, its value the declaring package's
 /// suggested mapping for `language` as a snippet.
-fn encoding_items(context: &Context, language: Option<&str>, inline: bool) -> Vec<CompletionItem> {
+fn wire_items(context: &Context, language: Option<&str>, inline: bool) -> Vec<CompletionItem> {
     context
-        .all_encodings()
+        .all_wire_entries()
         .into_iter()
-        .map(|encoding: KnownEncoding| {
-            let suggested = language.and_then(|l| encoding.map.get(l));
+        .map(|entry: KnownWireEntry| {
+            let suggested = language.and_then(|l| entry.map.get(l));
             let value = match suggested {
                 Some(m) => match (&m.package, &m.version) {
                     (Some(p), Some(v)) => format!(
@@ -214,11 +214,11 @@ fn encoding_items(context: &Context, language: Option<&str>, inline: bool) -> Ve
             };
             let separator = if inline { " " } else { "" };
             CompletionItem {
-                label: encoding.name.clone(),
+                label: entry.name.clone(),
                 kind: Some(CompletionItemKind::FIELD),
-                detail: Some(format!("{:?} - {}", encoding.kind, encoding.package).to_lowercase()),
-                documentation: Some(markdown(toml::describe_encoding(&encoding))),
-                insert_text: Some(format!("\"{}\" = {value}{separator}", encoding.name)),
+                detail: Some(format!("{:?} - {}", entry.kind, entry.package).to_lowercase()),
+                documentation: Some(markdown(toml::describe_wire_entry(&entry))),
+                insert_text: Some(format!("\"{}\" = {value}{separator}", entry.name)),
                 insert_text_format: Some(InsertTextFormat::SNIPPET),
                 ..Default::default()
             }
@@ -393,9 +393,9 @@ pub fn declare_language(manifest: &str, language: &str, version: &str) -> String
 mod tests {
     use super::*;
     use lsp_types::Documentation;
-    use crate::analysis::comline_toml::{diagnostics, KnownEncoding};
+    use crate::analysis::comline_toml::{diagnostics, KnownWireEntry};
     use crate::analysis::source::DeclaredLanguage;
-    use comline_core::encodings::{EncodingKind, EncodingMapping as Suggested};
+    use comline_core::wire::{WireKind, WireMapping as Suggested};
     use lsp_types::{
         CodeActionContext, PartialResultParams, Range, TextDocumentIdentifier,
         WorkDoneProgressParams,
@@ -411,9 +411,9 @@ mod tests {
                 language: "rust".into(),
                 version: "1.85.0".into(),
             }],
-            encodings: vec![KnownEncoding {
+            wire_entries: vec![KnownWireEntry {
                 name: "com.acme.lines@1".into(),
-                kind: EncodingKind::Framing,
+                kind: WireKind::Envelope,
                 package: "acme".into(),
                 map: BTreeMap::from([(
                     "rust".to_string(),
@@ -439,7 +439,7 @@ mod tests {
     fn keys_complete_at_each_level_with_their_descriptions() {
         let items = completion("[generate]\n", Position::new(1, 0), &context());
         assert!(
-            labels(&items).contains(&"mode") && labels(&items).contains(&"encodings"),
+            labels(&items).contains(&"mode") && labels(&items).contains(&"wire"),
             "{:?}",
             labels(&items)
         );
@@ -480,23 +480,23 @@ mod tests {
     }
 
     #[test]
-    fn encodings_keys_complete_with_the_suggested_mapping() {
-        let text = "[[generate.target]]\nlanguage = \"rust\"\nencodings = { ";
+    fn wire_keys_complete_with_the_suggested_mapping() {
+        let text = "[[generate.target]]\nlanguage = \"rust\"\nwire = { ";
         let items = completion(text, Position::new(2, 14), &context());
         let lines = items
             .iter()
             .find(|i| i.label == "com.acme.lines@1")
-            .expect("declared encoding offered");
+            .expect("declared wire entry offered");
         assert_eq!(
             lines.insert_text.as_deref(),
             Some("\"com.acme.lines@1\" = { type = \"${1:acme::Lines}\", package = \"acme\", version = \"^1\" } ")
         );
         assert!(
-            labels(&items).contains(&"packed@1"),
+            labels(&items).contains(&"comline.packed@1"),
             "the official ones too: {:?}",
             labels(&items)
         );
-        let items = completion("[generate.encodings]\n", Position::new(1, 0), &context());
+        let items = completion("[generate.wire]\n", Position::new(1, 0), &context());
         assert!(labels(&items).contains(&"com.acme.lines@1"));
     }
 
@@ -534,10 +534,10 @@ mod tests {
     }
 
     #[test]
-    fn hover_on_an_encodings_key_shows_its_declaration() {
-        let text = "[generate]\nencodings = { \"com.acme.lines@1\" = \"x\" }\n";
+    fn hover_on_a_wire_key_shows_its_declaration() {
+        let text = "[generate]\nwire = { \"com.acme.lines@1\" = \"x\" }\n";
         let value = hover_text(text, Position::new(1, 18));
-        assert!(value.contains("a framing, declared by acme"), "{value}");
+        assert!(value.contains("an envelope, declared by acme"), "{value}");
         assert!(
             value.contains("rust: `acme::Lines` from `acme` `^1`"),
             "{value}"

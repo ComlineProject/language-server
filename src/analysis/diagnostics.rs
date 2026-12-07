@@ -288,22 +288,22 @@ impl validation::ImportLookup for ProjectImports<'_, '_> {
     }
 
     /// Declared by the package's `config.idp` or a dependency's, as far as
-    /// the view has them: core's own `encodings::is_declared`, read from
+    /// the view has them: core's own `wire::is_declared`, read from
     /// the manifests' text.
-    fn encoding_declared(&self, kind: comline_core::encodings::EncodingKind, name: &str) -> bool {
+    fn wire_declared(&self, kind: comline_core::wire::WireKind, name: &str) -> bool {
         self.project
-            .encodings
+            .wire_entries
             .iter()
             .any(|(n, k)| n == name && *k == kind)
     }
 
-    /// What `@unverified` is judged against: the encodings the package's
+    /// What `@unverified` is judged against: the wire entries the package's
     /// manifest and its dependencies' declare, and its `wire` defaults
-    /// ([`Project::encodings_for`]). Without it core judges with the official
-    /// encodings only, and takes a custom handshake to establish both
-    /// agreements and a custom format or framing to have vectors.
-    fn encodings(&self) -> comline_core::schema::ir::unverified::Encodings<'_> {
-        self.project.encodings_for(self.doc)
+    /// ([`Project::wire_entries_for`]). Without it core judges with the official
+    /// wire entries only, and takes a custom handshake to establish both
+    /// agreements and a custom format or envelope to have vectors.
+    fn wire_entries(&self) -> comline_core::schema::ir::unverified::WireEntries<'_> {
+        self.project.wire_entries_for(self.doc)
     }
 
     fn validator_targets(&self, name: &str) -> Option<Vec<TypeRef>> {
@@ -416,7 +416,7 @@ impl DeclaredData<'_, '_> {
 ///
 /// `units` are what validation reads. `written` is what the schema's author
 /// wrote, for settings enforcement: the package's own wire choices are its
-/// choices, not the schema's, so the framing it freezes in is not in it
+/// choices, not the schema's, so the envelope it freezes in is not in it
 /// (core keeps the same two). `bounds` are the build's "no value without a
 /// maximum" errors (`bounds::check_bounded`), which are not validation's.
 #[allow(clippy::too_many_arguments)]
@@ -445,9 +445,9 @@ fn validation_diagnostics_with(
         Ok(mut warnings) => {
             // "Marked `@unverified` but gives nothing up" and "lists a
             // guarantee it doesn't give up" are claims about what the
-            // protocol's encodings establish. Over a view that can't see them
+            // protocol's wire entries establish. Over a view that can't see them
             // all, a protocol only seems to give nothing up: no claim.
-            if !imports.encodings().complete {
+            if !imports.wire_entries().complete {
                 warnings.retain(|w| !UNVERIFIED_CLAIMS_NOT_GIVEN_UP.contains(&w.code.id));
             }
             // No real build to fail here, unlike the CLI's compile pass -
@@ -710,7 +710,7 @@ struct Judged {
     /// What validation reads.
     units: Vec<FrozenUnit>,
     /// What the schema's author wrote, plus the handshake and what's given up:
-    /// what settings enforcement reads. Without the package's framing.
+    /// what settings enforcement reads. Without the package's envelope.
     written: Vec<FrozenUnit>,
     /// Where a value has no maximum and nothing gives up bounded size.
     bounds: Vec<comline_core::diagnostics::Diagnostic>,
@@ -723,9 +723,9 @@ struct Judged {
 /// 1. what each protocol takes from the package, read before the package's
 ///    handshake makes it look its own;
 /// 2. the package's handshake, then what each marked or package-covered
-///    protocol gives up (`unverified::freeze_with`, from the encodings the
+///    protocol gives up (`unverified::freeze_with`, from the wire entries the
 ///    package sees);
-/// 3. the package's framing - after the snapshot [`Judged::written`] is;
+/// 3. the package's envelope - after the snapshot [`Judged::written`] is;
 /// 4. default bounds from the package's settings, then `check_bounded`, which
 ///    adds bounded size to what a marked protocol gives up, and says where an
 ///    unmarked one reaches a value without a maximum.
@@ -757,17 +757,17 @@ fn judged_units<'a>(
         return alone();
     };
 
-    let encodings = project.encodings_for(doc);
+    let wire_entries = project.wire_entries_for(doc);
     let wire = package_wire(project, own);
     let mut judged = units.to_vec();
     let inherits = unverified::inherits(&judged);
     wire.freeze_handshake(&mut judged);
-    unverified::freeze_with(&mut judged, &encodings, config::unverified(own), &inherits);
+    unverified::freeze_with(&mut judged, &wire_entries, config::unverified(own), &inherits);
     let mut written = judged.clone();
     // `@connection` isn't frozen, so the permission to write it is judged
     // on units it is put back on.
     crate::analysis::connections::mark_for_gate(here.source, &mut written);
-    wire.freeze_framing(&mut judged);
+    wire.freeze_envelope(&mut judged);
 
     bounds::apply_default_bounds(&mut judged, &project.settings);
     let sizes = ImportedBounds::new(project, names);
@@ -879,7 +879,7 @@ fn unseen_in_view(
     warnings
 }
 
-/// The package's framing and handshake for the protocols that don't write
+/// The package's envelope and handshake for the protocols that don't write
 /// their own (core's [`PackageWire`]): its `config.idp`'s, else its default.
 /// Where the manifest states no handshake, the default is one for the whole
 /// package, and so decided by every protocol its own schemas write.
@@ -1538,12 +1538,12 @@ struct User {
         // did nothing.
         let found = messages(
             "struct Message {\n    body: string\n}\n\n\
-             settings {\n    annotations.framing.alowed = true\n}\n",
+             settings {\n    annotations.envelope.alowed = true\n}\n",
         );
         assert!(
             found
                 .iter()
-                .any(|m| m.contains("annotations.framing.allowed")),
+                .any(|m| m.contains("annotations.envelope.allowed")),
             "expected a suggestion: {found:?}"
         );
     }
@@ -2155,13 +2155,13 @@ struct User {
         // key needs real nested braces here.
         let manifest = "congregation pkg\nspecification_version = 1\n\
             settings = {\n    protocol = {\n        annotations = {\n            \
-            framing = {\n                allowed = false\n            }\n        }\n    }\n}\n";
-        let chat = "@framing = \"jsonrpc\"\nprotocol Chat {\n    function ping() -> string;\n}\n";
+            envelope = {\n                allowed = false\n            }\n        }\n    }\n}\n";
+        let chat = "@envelope = \"jsonrpc\"\nprotocol Chat {\n    function ping() -> string;\n}\n";
 
         let found =
             project_messages(&[(MANIFEST_URI, manifest), ("file:///pkg/src/chat.ids", chat)]);
         assert!(
-            found.iter().any(|(msg, ..)| msg.contains("framing")),
+            found.iter().any(|(msg, ..)| msg.contains("envelope")),
             "expected a forbidden-annotation diagnostic, got {found:?}"
         );
     }
@@ -2170,23 +2170,23 @@ struct User {
     fn editing_the_manifest_to_allow_it_clears_the_diagnostic() {
         let manifest = "congregation pkg\nspecification_version = 1\n\
             settings = {\n    protocol = {\n        annotations = {\n            \
-            framing = {\n                allowed = true\n            }\n        }\n    }\n}\n";
-        let chat = "@framing = \"jsonrpc\"\nprotocol Chat {\n    function ping() -> string;\n}\n";
+            envelope = {\n                allowed = true\n            }\n        }\n    }\n}\n";
+        let chat = "@envelope = \"jsonrpc\"\nprotocol Chat {\n    function ping() -> string;\n}\n";
 
         let found =
             project_messages(&[(MANIFEST_URI, manifest), ("file:///pkg/src/chat.ids", chat)]);
         assert!(
-            !found.iter().any(|(msg, ..)| msg.contains("framing")),
+            !found.iter().any(|(msg, ..)| msg.contains("envelope")),
             "expected no forbidden-annotation diagnostic once the manifest allows it, got {found:?}"
         );
     }
 
-    /// `@handshake`'s dictionary form: `comline@2`'s parameters are checked
+    /// `@handshake`'s dictionary form: `comline.handshake@2`'s parameters are checked
     /// as the build checks them, with core's sentence, where it's written.
     #[test]
     fn a_bad_handshake_parameter_is_reported_where_its_written() {
         let manifest = "congregation pkg\nspecification_version = 1\n";
-        let good = "@handshake = { name = \"comline@2\", newer_consumer = refuse, exchange = \"symmetric\" }\n\
+        let good = "@handshake = { name = \"comline.handshake@2\", newer_consumer = refuse, exchange = \"symmetric\" }\n\
             protocol Chat {\n    function ping() -> char[max 16];\n}\n";
         let found =
             project_messages(&[(MANIFEST_URI, manifest), ("file:///pkg/src/chat.ids", good)]);
@@ -2195,16 +2195,16 @@ struct User {
         for (written, says) in [
             (
                 "scope = bogus",
-                "handshake `comline@2`'s `scope` can't be `bogus`",
+                "handshake `comline.handshake@2`'s `scope` can't be `bogus`",
             ),
             (
                 "speed = fast",
-                "`speed` isn't a parameter of handshake `comline@2`",
+                "`speed` isn't a parameter of handshake `comline.handshake@2`",
             ),
         ] {
             let chat = format!(
                 "protocol Other {{\n    function a();\n}}\n\
-                 @handshake = {{ name = \"comline@2\", {written} }}\n\
+                 @handshake = {{ name = \"comline.handshake@2\", {written} }}\n\
                  protocol Chat {{\n    function ping() -> string;\n}}\n"
             );
             let found = project_messages(&[
@@ -2220,29 +2220,29 @@ struct User {
             );
         }
 
-        let chat = "@handshake = { name = \"comline@1\", scope = package }\n\
+        let chat = "@handshake = { name = \"comline.handshake@1\", scope = package }\n\
             protocol Chat {\n    function ping() -> string;\n}\n";
         let found =
             project_messages(&[(MANIFEST_URI, manifest), ("file:///pkg/src/chat.ids", chat)]);
         assert!(
             found
                 .iter()
-                .any(|(msg, ..)| msg.contains("handshake `comline@1` takes no parameters")),
+                .any(|(msg, ..)| msg.contains("handshake `comline.handshake@1` takes no parameters")),
             "{found:?}"
         );
     }
 
-    /// A manifest that allows `@framing` and declares one namespaced
-    /// encoding of each kind.
+    /// A manifest that allows `@envelope` and declares one namespaced
+    /// wire entry of each kind.
     const ENCODINGS_MANIFEST: &str = "congregation pkg\nspecification_version = 1\n\
         settings = {\n    protocol = {\n        annotations = {\n            \
-        framing = {\n                allowed = true\n            }\n        }\n    }\n}\n\
-        encodings = {\n    \"com.acme.frames@1\" = { kind = \"framing\" profile = \"profiles/frames.json\" }\n    \
-        \"com.acme.hello@1\" = { kind = \"handshake\" profile = \"profiles/hello.json\" }\n}\n";
+        envelope = {\n                allowed = true\n            }\n        }\n    }\n}\n\
+        wire = { declares = {\n    \"com.acme.frames@1\" = { kind = \"envelope\" profile = \"profiles/frames.json\" }\n    \
+        \"com.acme.hello@1\" = { kind = \"handshake\" profile = \"profiles/hello.json\" }\n} }\n";
 
     #[test]
-    fn a_declared_namespaced_framing_and_handshake_are_accepted() {
-        let chat = "@framing = \"com.acme.frames@1\"\n@handshake = \"com.acme.hello@1\"\n\
+    fn a_declared_namespaced_envelope_and_handshake_are_accepted() {
+        let chat = "@envelope = \"com.acme.frames@1\"\n@handshake = \"com.acme.hello@1\"\n\
             protocol Chat {\n    function ping() -> char[max 16];\n}\n";
         let found = project_messages(&[
             (MANIFEST_URI, ENCODINGS_MANIFEST),
@@ -2252,11 +2252,11 @@ struct User {
     }
 
     #[test]
-    fn an_undeclared_namespaced_framing_is_still_an_error() {
-        // Declared as a handshake, not a framing; and one nothing declares.
+    fn an_undeclared_namespaced_envelope_is_still_an_error() {
+        // Declared as a handshake, not an envelope; and one nothing declares.
         for written in ["com.acme.hello@1", "com.acme.nope@1"] {
             let chat = format!(
-                "@framing = \"{written}\"\nprotocol Chat {{\n    function ping() -> string;\n}}\n"
+                "@envelope = \"{written}\"\nprotocol Chat {{\n    function ping() -> string;\n}}\n"
             );
             let found = project_messages(&[
                 (MANIFEST_URI, ENCODINGS_MANIFEST),
@@ -2265,18 +2265,18 @@ struct User {
             assert!(
                 found
                     .iter()
-                    .any(|(msg, ..)| msg.contains(&format!("framing `{written}` isn't declared"))),
+                    .any(|(msg, ..)| msg.contains(&format!("envelope `{written}` isn't declared"))),
                 "{found:?}"
             );
         }
     }
 
     #[test]
-    fn a_dependency_declares_encodings_too() {
+    fn a_dependency_declares_wire_entries_too() {
         let dependency = crate::analysis::source::SourceFile::of_dependency(
             Url::parse("file:///deps/frames/config.idp").unwrap(),
             "congregation frames\nspecification_version = 1\n\
-             encodings = {\n    \"com.acme.frames@1\" = { kind = \"framing\" profile = \"p.json\" }\n}\n"
+             wire = { declares = {\n    \"com.acme.frames@1\" = { kind = \"envelope\" profile = \"p.json\" }\n} }\n"
                 .to_string(),
             "frames",
             vec!["frames".to_string()],
@@ -2284,10 +2284,10 @@ struct User {
         let files = [dependency];
         let project = Project::new(&files);
         assert_eq!(
-            project.encodings,
+            project.wire_entries,
             vec![(
                 "com.acme.frames@1".to_string(),
-                comline_core::encodings::EncodingKind::Framing
+                comline_core::wire::WireKind::Envelope
             )]
         );
     }
@@ -2841,8 +2841,8 @@ mod chain_tests {
 }
 
 /// What `@unverified` is judged against (ComlineProject/language-server#108):
-/// the encodings the package's manifest and its dependencies' declare, the
-/// package's `wire` and `handshake` defaults, and the bounds pass - the way
+/// the wire entries the package's manifest and its dependencies' declare, the
+/// package's `wire` defaults, and the bounds pass - the way
 /// `comline build` judges it, and no guess where the view can't.
 #[cfg(test)]
 mod unverified_judgement_tests {
@@ -2902,16 +2902,16 @@ mod unverified_judgement_tests {
         assert!(says(&found, "unverified::bounded-size"), "{found:?}");
     }
 
-    /// (b) The package's own `handshake` default is what a protocol that
+    /// (b) The package's own `wire.handshake` default is what a protocol that
     /// names none takes, and `none` establishes nothing.
     #[test]
     fn a_package_default_handshake_none_is_what_the_marker_is_for() {
         let chat = "@unverified = \"the gateway speaks none\"\n\
             protocol Chat {\n    function ping(n: u32) -> u32;\n}\n";
-        let found = package(&format!("handshake = \"none\"\n{ALLOWS}"), chat);
+        let found = package(&format!("wire = {{ handshake = \"none\" }}\n{ALLOWS}"), chat);
         assert!(!nothing_given_up(&found), "{found:?}");
         assert!(says(&found, "unverified::schema-agreement"), "{found:?}");
-        assert!(says(&found, "unverified::encoding-agreement"), "{found:?}");
+        assert!(says(&found, "unverified::wire-agreement"), "{found:?}");
     }
 
     /// (c) What the build rejects is rejected here: the same package default
@@ -2919,7 +2919,7 @@ mod unverified_judgement_tests {
     #[test]
     fn an_unmarked_protocol_the_package_default_gives_up_for_is_an_error() {
         let chat = "protocol Chat {\n    function ping(n: u32) -> u32;\n}\n";
-        let found = package(&format!("handshake = \"none\"\n{ALLOWS}"), chat);
+        let found = package(&format!("wire = {{ handshake = \"none\" }}\n{ALLOWS}"), chat);
         let (_, message) = found
             .iter()
             .find(|(code, _)| code == "unverified::missing-marker")
@@ -3004,10 +3004,10 @@ mod unverified_judgement_tests {
         }
     }
 
-    /// A framing's profile: states every fact a framing does.
+    /// An envelope's profile: states every fact an envelope does.
     const LINES_PROFILE: &str = r#"{
   "name": "com.acme.lines@1",
-  "kind": "framing",
+  "kind": "envelope",
   "facts": {
     "calls": { "value": "by_name", "proven_by": ["lines/request"] },
     "directions": { "value": "both", "proven_by": ["lines/request"] },
@@ -3017,13 +3017,13 @@ mod unverified_judgement_tests {
   }
 }"#;
 
-    /// `lines`, a package that declares a framing, as a dependency of `app`,
+    /// `lines`, a package that declares an envelope, as a dependency of `app`,
     /// which makes it the package's own wire.
     fn app_over_lines(dir: &Dir, vectors: bool, lines_in_view: bool) -> Vec<(String, String)> {
         let lines_manifest = dir.write(
             "lines/config.idp",
             "congregation lines\nspecification_version = 1\n\
-             encodings = {\n    \"com.acme.lines@1\" = { kind = \"framing\" profile = \"profiles/lines.json\" }\n}\n",
+             wire = { declares = {\n    \"com.acme.lines@1\" = { kind = \"envelope\" profile = \"profiles/lines.json\" }\n} }\n",
         );
         dir.write("lines/profiles/lines.json", LINES_PROFILE);
         if vectors {
@@ -3033,13 +3033,13 @@ mod unverified_judgement_tests {
             "app/config.idp",
             &format!(
                 "congregation app\nspecification_version = 1\n{ALLOWS}\
-                 wire = {{ framing = \"com.acme.lines@1\" }}\n\
+                 wire = {{ envelope = \"com.acme.lines@1\" }}\n\
                  dependencies = {{\n    lines = {{\n        path = \"../lines\"\n    }}\n}}\n"
             ),
         );
         let chat = dir.write(
             "app/src/chat.ids",
-            "@unverified = \"the lines framing is young\"\n\
+            "@unverified = \"the lines envelope is young\"\n\
              protocol Chat {\n    function ping(n: u32) -> u32;\n}\n",
         );
         let mut files = vec![
@@ -3063,19 +3063,19 @@ mod unverified_judgement_tests {
         found(&files, &chat)
     }
 
-    /// (d) The encodings come from the dependency's manifest: its framing,
+    /// (d) The wire entries come from the dependency's manifest: its envelope,
     /// declared with no vectors, is what a marked protocol gives up
-    /// conformance for - not an assumption that a custom framing has some.
+    /// conformance for - not an assumption that a custom envelope has some.
     #[test]
-    fn a_dependencys_framing_without_vectors_is_given_up() {
+    fn a_dependencys_envelope_without_vectors_is_given_up() {
         let found = app_over_lines(&Dir::new("no-vectors"), false, true);
         assert!(!nothing_given_up(&found), "{found:?}");
         let (_, message) = found
             .iter()
-            .find(|(code, _)| code == "unverified::encoding-conformance")
+            .find(|(code, _)| code == "unverified::wire-conformance")
             .unwrap_or_else(|| panic!("{found:?}"));
         assert!(
-            message.contains("framing `com.acme.lines@1` ships no conformance vectors"),
+            message.contains("envelope `com.acme.lines@1` ships no conformance vectors"),
             "{message}"
         );
     }
@@ -3083,16 +3083,16 @@ mod unverified_judgement_tests {
     /// (d) And with vectors beside its profile, it gives nothing up: the marker
     /// really is for nothing, which the view is whole enough to say.
     #[test]
-    fn a_dependencys_framing_with_vectors_gives_nothing_up() {
+    fn a_dependencys_envelope_with_vectors_gives_nothing_up() {
         let found = app_over_lines(&Dir::new("vectors"), true, true);
         assert!(nothing_given_up(&found), "{found:?}");
         assert!(
-            !says(&found, "unverified::encoding-conformance"),
+            !says(&found, "unverified::wire-conformance"),
             "{found:?}"
         );
     }
 
-    /// (e) A dependency's manifest the view doesn't have is a framing it can't
+    /// (e) A dependency's manifest the view doesn't have is an envelope it can't
     /// see: the protocol only seems to give nothing up, and the view says no
     /// such thing.
     #[test]
@@ -3625,8 +3625,8 @@ mod connection_set_tests {
                     "connection::not-on-a-connection",
                     "connection::bad-set-name",
                     "connection::name-taken",
-                    "connection::unsupported-encoding",
-                    "connection::encoding-mismatch",
+                    "connection::unsupported-wire",
+                    "connection::wire-mismatch",
                     "connection::unknown-set",
                     "connection::duplicate-set",
                     "connection::empty-list",
@@ -3640,7 +3640,7 @@ mod connection_set_tests {
     #[test]
     fn a_package_whose_sets_are_sound_has_nothing_to_say() {
         let files = [
-            manifest("handshake = \"comline@2\"\n"),
+            manifest("wire = { handshake = \"comline.handshake@2\" }\n"),
             schema("ops", OPS),
             schema("health", HEALTH),
         ];
@@ -3661,7 +3661,7 @@ mod connection_set_tests {
     fn a_protocol_left_out_is_at_its_name_and_only_in_its_own_file() {
         let left = "protocol Left {\n    function out();\n}\n";
         let files = [
-            manifest("handshake = \"comline@2\"\n"),
+            manifest("wire = { handshake = \"comline.handshake@2\" }\n"),
             schema("ops", OPS),
             schema("left", left),
         ];
@@ -3675,7 +3675,7 @@ mod connection_set_tests {
     #[test]
     fn a_name_that_is_not_snake_case_is_underlined_where_it_is_written() {
         let ops = "@connection = Admin\nprotocol Ops {\n    function restart();\n}\n";
-        let files = [manifest("handshake = \"comline@2\"\n"), schema("ops", ops)];
+        let files = [manifest("wire = { handshake = \"comline.handshake@2\" }\n"), schema("ops", ops)];
         let found = sets_said(&files, "ops");
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].0, "connection::bad-set-name");
@@ -3685,7 +3685,7 @@ mod connection_set_tests {
     #[test]
     fn a_name_in_a_list_is_underlined_at_the_name() {
         let ops = "@connection = [admin, Public]\nprotocol Ops {\n    function restart();\n}\n";
-        let files = [manifest("handshake = \"comline@2\"\n"), schema("ops", ops)];
+        let files = [manifest("wire = { handshake = \"comline.handshake@2\" }\n"), schema("ops", ops)];
         let found = sets_said(&files, "ops");
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].0, "connection::bad-set-name");
@@ -3695,13 +3695,13 @@ mod connection_set_tests {
     #[test]
     fn an_empty_list_and_a_repeated_name_are_each_reported() {
         let empty = "@connection = []\nprotocol Ops {\n    function restart();\n}\n";
-        let files = [manifest("handshake = \"comline@2\"\n"), schema("ops", empty)];
+        let files = [manifest("wire = { handshake = \"comline.handshake@2\" }\n"), schema("ops", empty)];
         let found = sets_said(&files, "ops");
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].0, "connection::empty-list");
 
         let twice = "@connection = [admin, admin]\nprotocol Ops {\n    function restart();\n}\n";
-        let files = [manifest("handshake = \"comline@2\"\n"), schema("ops", twice)];
+        let files = [manifest("wire = { handshake = \"comline.handshake@2\" }\n"), schema("ops", twice)];
         let found = sets_said(&files, "ops");
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].0, "connection::duplicate-set");
@@ -3710,7 +3710,7 @@ mod connection_set_tests {
     #[test]
     fn a_quoted_name_is_the_annotation_value_error_and_says_to_drop_the_quotes() {
         let quoted = "@connection = \"admin\"\nprotocol Ops {\n    function restart();\n}\n";
-        let files = [manifest("handshake = \"comline@2\"\n"), schema("ops", quoted)];
+        let files = [manifest("wire = { handshake = \"comline.handshake@2\" }\n"), schema("ops", quoted)];
         let found = sets_said(&files, "ops");
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].0, "validation::annotation-value-mismatch");
@@ -3720,11 +3720,11 @@ mod connection_set_tests {
 
     #[test]
     fn a_handshake_that_cannot_have_sets_is_said_with_the_part_that_is_wrong() {
-        let files = [manifest("handshake = \"comline@1\"\n"), schema("ops", OPS)];
+        let files = [manifest("wire = { handshake = \"comline.handshake@1\" }\n"), schema("ops", OPS)];
         let found = sets_said(&files, "ops");
         assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].0, "connection::unsupported-encoding");
-        assert!(found[0].1.contains("handshake `comline@1`"), "{found:?}");
+        assert_eq!(found[0].0, "connection::unsupported-wire");
+        assert!(found[0].1.contains("handshake `comline.handshake@1`"), "{found:?}");
         assert!(found[0].1.contains("whole_schema"), "{found:?}");
         // At the set's name.
         assert_eq!((found[0].2, found[0].3), ((0, 14), (0, 19)), "on `admin`");
@@ -3732,10 +3732,10 @@ mod connection_set_tests {
 
     #[test]
     fn a_protocol_on_no_connection_cannot_be_in_a_set() {
-        let ops = "@connection = admin\n@framing = \"datagram@1\"\nprotocol Ops {\n    function restart();\n}\n";
+        let ops = "@connection = admin\n@envelope = \"comline.call@1\"\nprotocol Ops {\n    function restart();\n}\n";
         let files = [
             manifest(
-                "handshake = \"comline@2\"\nsettings = { annotations = { framing = { allowed = true } } }\n",
+                "wire = { handshake = \"comline.handshake@2\" }\nsettings = { annotations = { envelope = { allowed = true } } }\n",
             ),
             schema("ops", ops),
         ];
@@ -3752,7 +3752,7 @@ mod connection_set_tests {
     #[test]
     fn a_set_named_like_a_schema_of_the_package_is_name_taken() {
         let files = [
-            manifest("handshake = \"comline@2\"\n"),
+            manifest("wire = { handshake = \"comline.handshake@2\" }\n"),
             schema("ops", "@connection = shop\nprotocol Ops {\n    function restart();\n}\n"),
             schema("shop_connection", "struct Item {\n    id: u32\n}\n"),
         ];
@@ -3766,13 +3766,13 @@ mod connection_set_tests {
     fn a_member_that_disagrees_with_its_sets_handshake_is_a_mismatch_at_the_protocol() {
         // `exchange` is on the wire, so both ends must agree on it.
         let ops = "@connection = admin\n\
-                   @handshake = { name = \"comline@2\", exchange = \"symmetric\" }\n\
+                   @handshake = { name = \"comline.handshake@2\", exchange = \"symmetric\" }\n\
                    protocol Ops {\n    function restart();\n}\n";
-        let config = "handshake = { name = \"comline@2\" exchange = \"offer\" }\n";
+        let config = "wire = { handshake = { name = \"comline.handshake@2\" exchange = \"offer\" } }\n";
         let files = [manifest(config), schema("ops", ops)];
         let found = sets_said(&files, "ops");
         assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].0, "connection::encoding-mismatch");
+        assert_eq!(found[0].0, "connection::wire-mismatch");
         assert_eq!((found[0].2, found[0].3), ((2, 9), (2, 12)), "on `Ops`");
     }
 
@@ -3782,7 +3782,7 @@ mod connection_set_tests {
         // finding about the sets may be made on what the others show.
         let broken = "@connection = admin\nprotocol Ops {\n    function restart(\n";
         let files = [
-            manifest("handshake = \"comline@2\"\n"),
+            manifest("wire = { handshake = \"comline.handshake@2\" }\n"),
             schema("ops", broken),
             schema("left", "protocol Left {\n    function out();\n}\n"),
         ];
@@ -3798,7 +3798,7 @@ mod connection_set_tests {
             vec!["shared".to_string(), "models".to_string()],
         );
         let files = [
-            manifest("handshake = \"comline@2\"\n"),
+            manifest("wire = { handshake = \"comline.handshake@2\" }\n"),
             schema("ops", OPS),
             dependency,
         ];
@@ -3819,7 +3819,7 @@ mod connection_set_tests {
 
     #[test]
     fn a_forbidden_annotation_is_the_settings_error() {
-        let config = "handshake = \"comline@2\"\n\
+        let config = "wire = { handshake = \"comline.handshake@2\" }\n\
                       settings = { annotations = { connection = { allowed = false } } }\n";
         let files = [manifest(config), schema("ops", OPS)];
         let found = said(&files, "ops");
@@ -3835,7 +3835,7 @@ mod connection_set_tests {
     /// no protocol is in, at its name.
     #[test]
     fn a_table_entry_for_a_set_nobody_is_in_is_reported_in_the_manifest() {
-        let config = "handshake = \"comline@2\"\nconnections = {\n    reports = { wire = { framing = \"datagram@3\" } }\n}\n";
+        let config = "wire = { handshake = \"comline.handshake@2\" }\nconnections = {\n    reports = { wire = { envelope = \"comline.call@3\" } }\n}\n";
         let files = [manifest(config), schema("ops", OPS)];
         let project = Project::new(&files);
         let text = format!("{HEADER}{config}");
@@ -3852,7 +3852,7 @@ mod connection_set_tests {
 
     #[test]
     fn a_table_entry_for_a_set_that_is_used_is_fine() {
-        let config = "handshake = \"comline@2\"\nconnections = {\n    admin = { wire = { framing = \"datagram@3\" } }\n}\n";
+        let config = "wire = { handshake = \"comline.handshake@2\" }\nconnections = {\n    admin = { wire = { envelope = \"comline.call@3\" } }\n}\n";
         let files = [manifest(config), schema("ops", OPS)];
         let project = Project::new(&files);
         let text = format!("{HEADER}{config}");

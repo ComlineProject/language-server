@@ -309,9 +309,9 @@ mod tests {
 
     #[test]
     fn colours_keywords_types_strings_comments_annotations() {
-        let src = "@framing = \"jsonrpc\"\nstruct Msg {\n    body: string // a note\n}\n";
+        let src = "@envelope = \"jsonrpc\"\nstruct Msg {\n    body: string // a note\n}\n";
         let ty = types_on(src);
-        assert!(ty.contains(&DECORATOR)); // @framing
+        assert!(ty.contains(&DECORATOR)); // @envelope
         assert!(ty.contains(&STRING)); // "jsonrpc"
         assert!(ty.contains(&KEYWORD)); // struct
         assert!(ty.contains(&TYPE)); // Msg, string

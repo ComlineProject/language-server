@@ -385,7 +385,7 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(
             found[0].message,
-            "protocol `Billing` is unverified, giving up schema agreement and encoding agreement: \
+            "protocol `Billing` is unverified, giving up schema agreement and wire agreement: \
              \"the 2009 gateway\" — `comline check` refuses it until it's accepted"
         );
 
@@ -407,13 +407,13 @@ mod tests {
         };
         assert_eq!(
             action.title,
-            "Accept that `Billing` gives up schema agreement and encoding agreement"
+            "Accept that `Billing` gives up schema agreement and wire agreement"
         );
         let edit = &action.edit.as_ref().unwrap().changes.as_ref().unwrap()[&uri][0];
         let fixed = crate::test_support::apply_edit(manifest, edit);
         let accepted = manifest.replace(
             "path = \"../billing\"\n",
-            "path = \"../billing\"\n        accept_unverified = { Billing = [\"schema_agreement\", \"encoding_agreement\"] }\n",
+            "path = \"../billing\"\n        accept_unverified = { Billing = [\"schema_agreement\", \"wire_agreement\"] }\n",
         );
         assert_eq!(fixed, accepted);
 
