@@ -602,7 +602,7 @@ fn determine_context(source: &str, offset: usize) -> CompletionContext {
     // itself: a struct/error body (a field annotation, e.g. `@validators`),
     // a protocol body (a function annotation, e.g. `@timeout_ms`), or top
     // level (a struct's or protocol's own leading annotation, e.g.
-    // `@framing` before `protocol`). `enclosing_block` already answers
+    // `@envelope` before `protocol`). `enclosing_block` already answers
     // exactly that question for `StructBody` / `ProtocolBody` — reused
     // as-is; it ignores the trailing `@` token like it does any other
     // non-brace token.
@@ -1044,7 +1044,7 @@ fn value_snippet(ty: &ValueType, n: usize) -> Option<String> {
         // A list the user fills in: validator calls, or bare names
         // (`@connection = [admin, public]`).
         ValueType::ValidatorList | ValueType::NameList => format!("[${n}]"),
-        // One of several forms: the first, the plainest (`@framing`'s name,
+        // One of several forms: the first, the plainest (`@envelope`'s name,
         // not its dictionary).
         ValueType::AnyOf(types) => return types.first().and_then(|first| value_snippet(first, n)),
         // The keys it can't do without, each its own tab-stop.
@@ -1068,7 +1068,7 @@ fn dict_entries<'k>(keys: impl Iterator<Item = &'k config_value::DictKey>, n: us
 /// The snippet a known annotation key inserts. The value half comes from
 /// the annotation's own [`ValueType`] in core, so a key whose accepted
 /// values change does not need a matching edit here - this used to carry
-/// its own copy of `framing`'s choice list, and listed only the two
+/// its own copy of `envelope`'s choice list, and listed only the two
 /// canonical spellings while core accepted five.
 ///
 /// `None` inserts just the bare key name, which is what a marker
@@ -1317,7 +1317,7 @@ fn effective_settings<S: ProjectSource>(
 
 /// The snippet an annotation's dictionary form inserts, when it has one with
 /// keys beyond the required: every key, each its own tab-stop, values as
-/// choice lists (`@handshake = { name = "comline@2", scope = protocol, ... }`).
+/// choice lists (`@handshake = { name = "comline.handshake@2", scope = protocol, ... }`).
 /// The plain completion inserts the plainest form; this one is offered
 /// beside it, so the parameters can be found without the docs.
 fn dict_form_insert_text(info: &annotations::AnnotationInfo) -> Option<String> {

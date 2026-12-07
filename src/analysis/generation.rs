@@ -21,7 +21,7 @@ use std::sync::OnceLock;
 
 use comline_codegen::docs::{self, Topic};
 use comline_codegen::features::{self, Feature, Options, State, Support};
-use comline_codegen::protocol::EncodingMapping;
+use comline_codegen::protocol::WireMapping;
 use comline_codegen::versions::LangVersion;
 use comline_codegen::{
     checks, GenerateRequest, Mode, PackageMeta, Registry, Resolved, TargetLanguage, Unresolved,
@@ -134,23 +134,23 @@ pub fn connections_doc(language: &str, version: &str) -> Option<&'static str> {
     docs::link(resolved.generator.docs, Topic::Connections)
 }
 
-/// What each framing the package can see states, by canonical name: the
-/// encodings `configs` declare (the package's `config.idp` and its
+/// What each envelope the package can see states, by canonical name: the
+/// wire entries `configs` declare (the package's `config.idp` and its
 /// dependencies'), as `comline generation` reads them for its checks.
-pub fn framings<'a>(
+pub fn envelopes<'a>(
     configs: impl IntoIterator<Item = &'a ConfigUnit>,
-) -> BTreeMap<String, EncodingMapping> {
+) -> BTreeMap<String, WireMapping> {
     configs
         .into_iter()
         .filter_map(|unit| match unit {
-            ConfigUnit::Encoding {
+            ConfigUnit::WireDeclaration {
                 name,
                 grammar,
                 calls,
                 ..
             } => Some((
-                comline_codegen::encodings::canonical(name),
-                EncodingMapping {
+                comline_codegen::wire::canonical(name),
+                WireMapping {
                     grammar: grammar.clone(),
                     calls: calls.clone(),
                     ..Default::default()
@@ -162,7 +162,7 @@ pub fn framings<'a>(
 }
 
 /// The package's own schemas as `comline generation` hands them to its
-/// checks: each by its namespace (`a/b`), frozen with the package's framing
+/// checks: each by its namespace (`a/b`), frozen with the package's envelope
 /// and handshake in every protocol that doesn't write its own, in namespace
 /// order so that "the first protocol" doesn't depend on which file the
 /// editor listed first. `None` where the view isn't the whole package - no
@@ -196,7 +196,7 @@ pub fn package_schemas(project: &Project) -> Option<Vec<(String, Vec<FrozenUnit>
 }
 
 /// A generation request for `schemas` (as [`package_schemas`] has them) in
-/// a package whose `wire.format` is `wire_format`, with `framings` and
+/// a package whose `wire.format` is `wire_format`, with `envelopes` and
 /// `async_api` as one target would have them. It's what
 /// `comline_codegen::checks` reads of a request: the target, the package's
 /// name and version, and the options no check looks at are placeholders.
@@ -206,7 +206,7 @@ pub fn request(
     schemas: Vec<(String, Vec<FrozenUnit>)>,
     dependencies: Vec<String>,
     wire_format: &str,
-    framings: BTreeMap<String, EncodingMapping>,
+    envelopes: BTreeMap<String, WireMapping>,
     async_api: bool,
 ) -> GenerateRequest {
     GenerateRequest {
@@ -224,7 +224,7 @@ pub fn request(
         external_std: false,
         validate_on_decode: Default::default(),
         async_api,
-        encodings: framings,
+        wire: envelopes,
         facts: None,
         dependencies,
         // The package's own schemas alone are here, so there is none to tell
@@ -235,7 +235,7 @@ pub fn request(
 
 /// What `comline generation` says about the package's connection that
 /// doesn't depend on a target, at the protocol it's about in `docs[doc]`: a
-/// warning where the protocols on a connection disagree on its framing or
+/// warning where the protocols on a connection disagree on its envelope or
 /// handshake ([`checks::NO_PACKAGE_CONNECTION`], at the first that
 /// disagrees), an error where two protocols one side provides have bare
 /// method names that clash ([`checks::METHOD_NAME_CLASH`], at the second).
@@ -260,7 +260,7 @@ pub fn connection_diagnostics(project: &Project, doc: usize) -> Vec<Diagnostic> 
         return vec![];
     };
 
-    let framings = framings(
+    let envelopes = envelopes(
         config.iter().chain(
             project
                 .dependency_configs
@@ -272,7 +272,7 @@ pub fn connection_diagnostics(project: &Project, doc: usize) -> Vec<Diagnostic> 
         schemas,
         project.dependency_settings.keys().cloned().collect(),
         config::wire_format(config),
-        framings.clone(),
+        envelopes.clone(),
         false,
     );
     let mut found: Vec<CoreDiagnostic> = checks::generation(&request, None, None)
@@ -282,7 +282,7 @@ pub fn connection_diagnostics(project: &Project, doc: usize) -> Vec<Diagnostic> 
     found.extend(checks::method_name_clashes_among(
         &request.schemas,
         request.packages(),
-        &framings,
+        &envelopes,
     ));
 
     // The check names a protocol by path (`app::Chat`); here it's the name in
@@ -613,8 +613,8 @@ mod tests {
     }
 
     /// Two protocols the client provides on JSON-RPC, each with a `send`.
-    const CLASHING: &str = "@provider = Client\n@framing = \"jsonrpc\"\nprotocol Chat {\n    \
-                            function send();\n}\n\n@provider = Client\n@framing = \"jsonrpc\"\n\
+    const CLASHING: &str = "@provider = Client\n@envelope = \"jsonrpc\"\nprotocol Chat {\n    \
+                            function send();\n}\n\n@provider = Client\n@envelope = \"jsonrpc\"\n\
                             protocol Admin {\n    function send();\n}\n";
 
     #[test]

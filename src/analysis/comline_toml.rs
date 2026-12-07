@@ -10,7 +10,7 @@
 //!
 //! On top of the shape, what only the package can say: the languages
 //! `config.idp` declares, the versions this build's generators handle, the
-//! encodings a visible package declares and the ones the package uses, and
+//! wire entries a visible package declares and the ones the package uses, and
 //! whether a `generator` path is a file. Nothing here ever runs a generator.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,8 +18,8 @@ use std::path::PathBuf;
 
 use comline_codegen::checks;
 use comline_codegen::config::{self, ComlineToml};
-use comline_codegen::protocol::EncodingMapping;
-use comline_core::encodings::{official, EncodingKind, EncodingMapping as Suggested};
+use comline_codegen::protocol::WireMapping;
+use comline_core::wire::{official, WireKind, WireMapping as Suggested};
 use comline_core::package::config::ir::frozen::FrozenUnit as ConfigUnit;
 use comline_core::schema::idl::annotations;
 use comline_core::schema::ir::compiler::interpreter::incremental::IncrementalInterpreter;
@@ -51,10 +51,10 @@ pub const INVALID: &str = "comline-toml::invalid";
 pub const UNDECLARED_LANGUAGE: &str = "comline-toml::undeclared-language";
 /// A version no generator in this build handles.
 pub const LANG_VERSION: &str = "comline-toml::lang-version";
-/// An `encodings` key no visible package declares.
-pub const UNDECLARED_ENCODING: &str = "comline-toml::undeclared-encoding";
-/// An encoding the package uses that a target has no mapping for.
-pub const UNMAPPED_ENCODING: &str = "comline-toml::unmapped-encoding";
+/// A `wire` key no visible package declares.
+pub const UNDECLARED_WIRE_ENTRY: &str = "comline-toml::undeclared-wire-entry";
+/// A wire entry the package uses that a target has no mapping for.
+pub const UNMAPPED_WIRE_ENTRY: &str = "comline-toml::unmapped-wire-entry";
 /// A `generator` path that isn't a file.
 pub const GENERATOR_PATH: &str = "comline-toml::generator-path";
 
@@ -73,17 +73,17 @@ pub fn schema() -> &'static Json {
     SCHEMA.get_or_init(config::json_schema)
 }
 
-/// An encoding some package in view declares, and which one.
+/// A wire entry some package in view declares, and which one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KnownEncoding {
+pub struct KnownWireEntry {
     pub name: String,
-    pub kind: EncodingKind,
+    pub kind: WireKind,
     /// `comline (official)`, `this package`, or a dependency's name.
     pub package: String,
     pub map: BTreeMap<String, Suggested>,
 }
 
-/// Name of the package the official encodings come from, as shown.
+/// Name of the package the official wire entries come from, as shown.
 pub const OFFICIAL: &str = "comline (official)";
 /// The package `comline.toml` sits in, as shown.
 pub const THIS_PACKAGE: &str = "this package";
@@ -95,14 +95,14 @@ pub struct Context {
     /// package is known and only the file's shape is checked.
     pub has_manifest: bool,
     pub languages: Vec<DeclaredLanguage>,
-    /// The package's own and its dependencies' encodings (the official ones
+    /// The package's own and its dependencies' wire entries (the official ones
     /// are always added).
-    pub encodings: Vec<KnownEncoding>,
-    /// The package's own and its dependencies' encoding declarations,
+    pub wire_entries: Vec<KnownWireEntry>,
+    /// The package's own and its dependencies' wire entry declarations,
     /// frozen with the facts their profiles state where the profile can be
-    /// read (`source::declared_encoding_units`).
+    /// read (`source::declared_wire_units`).
     pub declared: Vec<ConfigUnit>,
-    /// The encodings the package's schemas use, canonical. `None` when they
+    /// The wire entries the package's schemas use, canonical. `None` when they
     /// can't all be read (a schema mid-edit): then nothing is called unmapped.
     pub used: Option<BTreeSet<String>>,
     /// The package's schemas as generation's checks read them
@@ -156,13 +156,13 @@ impl Context {
                 let path: Option<PathBuf> = None;
                 context
                     .declared
-                    .extend(source::declared_encoding_units(text, path.as_deref()));
+                    .extend(source::declared_wire_units(text, path.as_deref()));
                 context
-                    .encodings
+                    .wire_entries
                     .extend(
-                        source::declared_encoding_details(text)
+                        source::declared_wire_details(text)
                             .into_iter()
-                            .map(|e| KnownEncoding {
+                            .map(|e| KnownWireEntry {
                                 name: e.name,
                                 kind: e.kind,
                                 package: package.clone(),
@@ -187,14 +187,14 @@ impl Context {
         }
         context.dependencies.sort();
         if complete {
-            // As core's compiler freezes them, and each framing judged by
+            // As core's compiler freezes them, and each envelope judged by
             // its declaration's frozen facts, as `comline generation` does.
             let mut units: Vec<&mut [comline_core::schema::ir::frozen::unit::FrozenUnit]> = schemas
                 .iter_mut()
                 .map(|(_, units)| units.as_mut_slice())
                 .collect();
             apply_package_wire(&mut units, &config);
-            context.used = Some(comline_codegen::encodings::used_as_declared(
+            context.used = Some(comline_codegen::wire::used_as_declared(
                 &schemas,
                 &wire.format,
                 official::units(),
@@ -208,14 +208,14 @@ impl Context {
         context
     }
 
-    /// Every encoding in view, the official ones first.
-    pub fn all_encodings(&self) -> Vec<KnownEncoding> {
-        let mut all: Vec<KnownEncoding> = official::units()
+    /// Every wire entry in view, the official ones first.
+    pub fn all_wire_entries(&self) -> Vec<KnownWireEntry> {
+        let mut all: Vec<KnownWireEntry> = official::units()
             .iter()
             .filter_map(|unit| match unit {
-                ConfigUnit::Encoding {
+                ConfigUnit::WireDeclaration {
                     name, kind, map, ..
-                } => Some(KnownEncoding {
+                } => Some(KnownWireEntry {
                     name: name.clone(),
                     kind: *kind,
                     package: OFFICIAL.to_string(),
@@ -224,16 +224,16 @@ impl Context {
                 _ => None,
             })
             .collect();
-        all.extend(self.encodings.iter().cloned());
+        all.extend(self.wire_entries.iter().cloned());
         all
     }
 
-    /// The encoding `name` (as written in `comline.toml`) means, if any.
-    pub fn encoding(&self, name: &str) -> Option<KnownEncoding> {
-        let canonical = comline_codegen::encodings::canonical(name);
-        self.all_encodings()
+    /// The wire entry `name` (as written in `comline.toml`) means, if any.
+    pub fn wire_entry(&self, name: &str) -> Option<KnownWireEntry> {
+        let canonical = comline_codegen::wire::canonical(name);
+        self.all_wire_entries()
             .into_iter()
-            .find(|e| e.name == name || comline_codegen::encodings::canonical(&e.name) == canonical)
+            .find(|e| e.name == name || comline_codegen::wire::canonical(&e.name) == canonical)
     }
 
     fn declares(&self, language: &str) -> Option<&DeclaredLanguage> {
@@ -614,19 +614,19 @@ impl Walk<'_, '_> {
         target: Option<usize>,
     ) {
         let parent = &path[..path.len() - 1];
-        if key == "default_framing" && (parent == ["generate"] || target.is_some()) {
-            let written = item.as_str().unwrap_or(annotations::DEFAULT_FRAMING);
-            let framing = annotations::canonical_value("framing", written).unwrap_or(written);
+        if key == "default_envelope" && (parent == ["generate"] || target.is_some()) {
+            let written = item.as_str().unwrap_or(annotations::DEFAULT_ENVELOPE);
+            let envelope = annotations::canonical_value("envelope", written).unwrap_or(written);
             let span = item.span().map(|v| (span.0, v.end)).unwrap_or(span);
             self.problem(
                 span,
                 MOVED_KEY,
                 format!(
-                    "`default_framing` moved from {} to config.idp\n  help: drop it here, and declare the \
-                     package's framing in config.idp:\n      wire = {{ framing = \"{framing}\" }}\n  Protocols \
-                     with no `@framing` default to `{}` without it.",
+                    "`default_envelope` moved from {} to config.idp\n  help: drop it here, and declare the \
+                     package's envelope in config.idp:\n      wire = {{ envelope = \"{envelope}\" }}\n  Protocols \
+                     with no `@envelope` default to `{}` without it.",
                     config::FILE_NAME,
-                    annotations::DEFAULT_FRAMING
+                    annotations::DEFAULT_ENVELOPE
                 ),
                 Some(json!({ "fix": FIX_REPLACE, "candidates": [], "remove_line": true })),
             );
@@ -1026,25 +1026,25 @@ fn semantic(analysis: &mut Analysis, context: &Context, read: Option<&ComlineTom
         }
     }
 
-    // `encodings` keys: declared somewhere in view.
+    // `wire` keys: declared somewhere in view.
     let known: Vec<String> = context
-        .all_encodings()
+        .all_wire_entries()
         .into_iter()
         .map(|e| e.name)
         .collect();
     let known_refs: Vec<&str> = known.iter().map(String::as_str).collect();
-    for entry in analysis.entries.iter().filter(|e| is_encoding_key(&e.path)) {
+    for entry in analysis.entries.iter().filter(|e| is_wire_key(&e.path)) {
         let name = entry.path.last().map(String::as_str).unwrap_or_default();
-        if context.encoding(name).is_none() {
+        if context.wire_entry(name).is_none() {
             let candidates = quoted_closest(name, &known_refs);
             problems.push(Problem {
                 severity: DiagnosticSeverity::WARNING,
                 data: Some(json!({ "fix": FIX_REPLACE, "candidates": candidates })),
                 ..Problem::error(
                     entry.key,
-                    UNDECLARED_ENCODING,
+                    UNDECLARED_WIRE_ENTRY,
                     format!(
-                        "no package in view declares the encoding `{name}` - not this package's config.idp, its \
+                        "no package in view declares the wire entry `{name}` - not this package's config.idp, its \
                          dependencies', nor the official ones"
                     ),
                 )
@@ -1052,29 +1052,29 @@ fn semantic(analysis: &mut Analysis, context: &Context, read: Option<&ComlineTom
         }
     }
 
-    // A used encoding with no mapping, target by target, as `comline
+    // A used wire entry with no mapping, target by target, as `comline
     // generate` resolves it.
     if let (true, Some(used)) = (context.has_manifest, &context.used) {
         let declared_units: Vec<ConfigUnit> = context
-            .encodings
+            .wire_entries
             .iter()
-            .map(|e| source::bare_encoding(e.name.clone(), e.kind, e.map.clone()))
+            .map(|e| source::bare_wire_entry(e.name.clone(), e.kind, e.map.clone()))
             .collect();
         let overrides = |target: Option<usize>| {
             analysis
                 .entries
                 .iter()
-                .filter(|e| is_encoding_key(&e.path) && (e.target.is_none() || e.target == target))
+                .filter(|e| is_wire_key(&e.path) && (e.target.is_none() || e.target == target))
                 .map(|e| {
                     let name = e.path.last().cloned().unwrap_or_default();
-                    let mapping = EncodingMapping {
+                    let mapping = WireMapping {
                         type_path: e.text.clone().unwrap_or_default(),
                         package: None,
                         version: None,
                         grammar: None,
                         calls: None,
                     };
-                    (comline_codegen::encodings::canonical(&name), mapping)
+                    (comline_codegen::wire::canonical(&name), mapping)
                 })
                 .collect::<BTreeMap<_, _>>()
         };
@@ -1111,7 +1111,7 @@ fn semantic(analysis: &mut Analysis, context: &Context, read: Option<&ComlineTom
         }
         for (language, block) in targets.iter().filter(|(l, _)| !l.is_empty()) {
             let (language, block) = (language.clone(), *block);
-            let result = comline_codegen::encodings::resolve(
+            let result = comline_codegen::wire::resolve(
                 &language,
                 official::units(),
                 &declared_units,
@@ -1126,13 +1126,13 @@ fn semantic(analysis: &mut Analysis, context: &Context, read: Option<&ComlineTom
                 for line in e.to_string().lines() {
                     let name = line.split('`').nth(1).unwrap_or_default().to_string();
                     let suggested = context
-                        .encoding(&name)
+                        .wire_entry(&name)
                         .and_then(|enc| enc.map.get(&language).cloned());
                     problems.push(Problem {
                         data: Some(
-                            json!({ "encoding": name, "language": language, "suggested": suggested.map(|s| s.ty) }),
+                            json!({ "wire_entry": name, "language": language, "suggested": suggested.map(|s| s.ty) }),
                         ),
-                        ..Problem::error(at, UNMAPPED_ENCODING, line.to_string())
+                        ..Problem::error(at, UNMAPPED_WIRE_ENTRY, line.to_string())
                     });
                 }
             }
@@ -1169,7 +1169,7 @@ fn generation_problems(
     let Some(schemas) = &context.schemas else {
         return vec![];
     };
-    let framings = generation::framings(&context.declared);
+    let envelopes = generation::envelopes(&context.declared);
     let section_async = analysis
         .entries
         .iter()
@@ -1205,7 +1205,7 @@ fn generation_problems(
             schemas.clone(),
             context.dependencies.clone(),
             &context.wire_format,
-            framings.clone(),
+            envelopes.clone(),
             async_api,
         );
         for diagnostic in checks::generation(&request, None, connections_doc) {
@@ -1234,30 +1234,31 @@ fn generation_problems(
     problems
 }
 
-/// Whether `path` is an `encodings` key: `generate.encodings.<name>` or
-/// `generate.target.encodings.<name>`.
-pub fn is_encoding_key(path: &[String]) -> bool {
-    matches!(path, [g, e, _] if g == "generate" && e == "encodings")
-        || matches!(path, [g, t, e, _] if g == "generate" && t == "target" && e == "encodings")
+/// Whether `path` is an `wire` key: `generate.wire.<name>` or
+/// `generate.target.wire.<name>`.
+pub fn is_wire_key(path: &[String]) -> bool {
+    matches!(path, [g, e, _] if g == "generate" && e == "wire")
+        || matches!(path, [g, t, e, _] if g == "generate" && t == "target" && e == "wire")
 }
 
-/// How an encoding reads in hover: its kind, who declares it, and its
+/// How a wire entry reads in hover: its kind, who declares it, and its
 /// suggested mapping per language.
-pub fn describe_encoding(encoding: &KnownEncoding) -> String {
-    let kind = match encoding.kind {
-        EncodingKind::Format => "format",
-        EncodingKind::Framing => "framing",
-        EncodingKind::Handshake => "handshake",
+pub fn describe_wire_entry(entry: &KnownWireEntry) -> String {
+    let kind = match entry.kind {
+        WireKind::Format => "format",
+        WireKind::Envelope => "envelope",
+        WireKind::Handshake => "handshake",
     };
+    let article = if kind == "envelope" { "an" } else { "a" };
     let mut out = format!(
-        "**`{}`** - a {kind}, declared by {}",
-        encoding.name, encoding.package
+        "**`{}`** - {article} {kind}, declared by {}",
+        entry.name, entry.package
     );
-    if encoding.map.is_empty() {
+    if entry.map.is_empty() {
         out.push_str("\n\nNo suggested mapping: map it here for each target.");
     } else {
         out.push_str("\n\nSuggested mapping:");
-        for (language, mapping) in &encoding.map {
+        for (language, mapping) in &entry.map {
             out.push_str(&format!("\n- {language}: `{}`", mapping.ty));
             if let Some(package) = &mapping.package {
                 out.push_str(&format!(" from `{package}`"));
@@ -1294,9 +1295,9 @@ mod tests {
                 language: "rust".into(),
                 version: "1.85.0".into(),
             }],
-            encodings: vec![KnownEncoding {
+            wire_entries: vec![KnownWireEntry {
                 name: "com.acme.lines@1".into(),
-                kind: EncodingKind::Framing,
+                kind: WireKind::Envelope,
                 package: "acme".into(),
                 map: BTreeMap::from([(
                     "rust".to_string(),
@@ -1316,7 +1317,7 @@ mod tests {
 
     #[test]
     fn a_valid_file_has_no_diagnostics() {
-        let text = "[generate]\nout = \"gen\"\nmode = \"lib\"\nvalidate_on_decode = \"collect\"\n\n[[generate.target]]\nlanguage = \"rust\"\nlang_version = \"1.90.0\"\nencodings = { \"com.acme.lines@1\" = \"mine::Lines\" }\n";
+        let text = "[generate]\nout = \"gen\"\nmode = \"lib\"\nvalidate_on_decode = \"collect\"\n\n[[generate.target]]\nlanguage = \"rust\"\nlang_version = \"1.90.0\"\nwire = { \"com.acme.lines@1\" = \"mine::Lines\" }\n";
         assert_eq!(codes(text, &rust_package()), vec![]);
     }
 
@@ -1428,21 +1429,21 @@ mod tests {
     }
 
     #[test]
-    fn default_framing_says_where_it_went() {
+    fn default_envelope_says_where_it_went() {
         let found = codes(
-            "[generate]\ndefault_framing = \"datagram\"\n",
+            "[generate]\ndefault_envelope = \"comline.call@1\"\n",
             &Context::default(),
         );
         assert_eq!(found[0].0, MOVED_KEY);
         assert!(
             found[0]
                 .1
-                .starts_with("`default_framing` moved from comline.toml to config.idp"),
+                .starts_with("`default_envelope` moved from comline.toml to config.idp"),
             "{found:?}"
         );
         assert!(
-            found[0].1.contains("wire = { framing = \"datagram@1\" }")
-                || found[0].1.contains("wire = { framing = \""),
+            found[0].1.contains("wire = { envelope = \"comline.call@1\" }")
+                || found[0].1.contains("wire = { envelope = \""),
             "{found:?}"
         );
     }
@@ -1500,9 +1501,9 @@ mod tests {
     }
 
     #[test]
-    fn an_undeclared_encoding_key_is_a_warning() {
+    fn an_undeclared_wire_key_is_a_warning() {
         let d = diagnostics(
-            "[generate]\nencodings = { \"com.acme.lnes@1\" = \"x\", \"json-rpc\" = \"y\" }\n",
+            "[generate]\nwire = { \"com.acme.lnes@1\" = \"x\", \"json-rpc\" = \"y\" }\n",
             &rust_package(),
         );
         assert_eq!(d.len(), 1, "{d:?}");
@@ -1514,17 +1515,17 @@ mod tests {
     }
 
     #[test]
-    fn a_used_encoding_left_unmapped_is_an_error_per_target() {
+    fn a_used_wire_entry_left_unmapped_is_an_error_per_target() {
         let mut context = rust_package();
-        context.encodings[0].map.clear();
+        context.wire_entries[0].map.clear();
         context.used = Some(BTreeSet::from(["com.acme.lines@1".to_string()]));
         let found = codes("[generate]\nout = \"g\"\n", &context);
         assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].0, UNMAPPED_ENCODING);
+        assert_eq!(found[0].0, UNMAPPED_WIRE_ENTRY);
         assert!(found[0]
             .1
-            .starts_with("encoding `com.acme.lines@1` has no rust mapping"));
-        let mapped = "[[generate.target]]\nlanguage = \"rust\"\nencodings = { \"com.acme.lines@1\" = \"mine::Lines\" }\n";
+            .starts_with("wire entry `com.acme.lines@1` has no rust mapping"));
+        let mapped = "[[generate.target]]\nlanguage = \"rust\"\nwire = { \"com.acme.lines@1\" = \"mine::Lines\" }\n";
         assert_eq!(codes(mapped, &context), vec![]);
         // Unknown use (a schema mid-edit): nothing is called unmapped.
         context.used = None;
@@ -1579,7 +1580,7 @@ mod tests {
             SourceFile::local(schema, "struct S {\n    id: u64\n}\n".into()),
             SourceFile::of_dependency(
                 dep,
-                "congregation d\nencodings = {\n    \"com.acme.x@1\" = { kind = \"format\" profile = \"x.json\" map = { rust = { type = \"acme::X\" package = \"acme\" } } }\n}\n".into(),
+                "congregation d\nwire = { declares = {\n    \"com.acme.x@1\" = { kind = \"format\" profile = \"x.json\" map = { rust = { type = \"acme::X\" package = \"acme\" } } }\n} }\n".into(),
                 "d",
                 vec!["d".into()],
             ),
@@ -1587,8 +1588,8 @@ mod tests {
         let context = Context::from_files(&files, None);
         assert!(context.has_manifest);
         assert_eq!(context.languages[0].language, "rust");
-        assert_eq!(context.encodings[0].package, "d");
-        assert_eq!(context.encodings[0].map["rust"].ty, "acme::X");
+        assert_eq!(context.wire_entries[0].package, "d");
+        assert_eq!(context.wire_entries[0].map["rust"].ty, "acme::X");
         assert_eq!(
             context.used,
             Some(BTreeSet::from([annotations::DEFAULT_FORMAT.to_string()]))
@@ -1609,7 +1610,7 @@ mod tests {
 
     /// A schema whose one protocol is server-provided on JSON-RPC: lockstep,
     /// so on no connection.
-    const LOCKSTEP: &str = "@framing = \"jsonrpc\"\nprotocol Chat {\n    function ping();\n}\n";
+    const LOCKSTEP: &str = "@envelope = \"jsonrpc\"\nprotocol Chat {\n    function ping();\n}\n";
 
     const ASYNC_UNUSED: &str = "generation::async-unused";
 
@@ -1735,14 +1736,14 @@ mod tests {
     }
 
     #[test]
-    fn a_dependencys_framing_is_judged_by_its_frozen_facts() {
+    fn a_dependencys_envelope_is_judged_by_its_frozen_facts() {
         use crate::analysis::source::SourceFile;
         // A dependency declares `com.acme.lines@1`, its profile beside its
         // config.idp: whether it writes JSON is that profile's `payload`,
         // frozen on the declaration, as `comline generation` reads it.
         let used = |payload: Option<&str>| {
             let root = std::env::temp_dir().join(format!(
-                "comline-lsp-framing-facts-{}-{}",
+                "comline-lsp-envelope-facts-{}-{}",
                 payload.unwrap_or("none"),
                 std::process::id()
             ));
@@ -1752,7 +1753,7 @@ mod tests {
                 std::fs::write(
                     dep.join("profiles/lines.json"),
                     format!(
-                        r#"{{ "name": "com.acme.lines@1", "kind": "framing", "facts": {{
+                        r#"{{ "name": "com.acme.lines@1", "kind": "envelope", "facts": {{
                             "calls": {{ "value": "by_name", "proven_by": [] }},
                             "directions": {{ "value": "both", "proven_by": [] }},
                             "errors": {{ "value": "by_name", "proven_by": [] }},
@@ -1764,10 +1765,10 @@ mod tests {
                 .unwrap();
             }
             let dep_manifest = "congregation d
-encodings = {
-    \"com.acme.lines@1\" = { kind = \"framing\" \
+wire = { declares = {
+    \"com.acme.lines@1\" = { kind = \"envelope\" \
                 profile = \"profiles/lines.json\" map = { rust = { type = \"acme::Lines\" } } }
-}
+} }
 ";
             let files = vec![
                 SourceFile::local(
@@ -1776,7 +1777,7 @@ encodings = {
                 ),
                 SourceFile::local(
                     Url::from_file_path(root.join("p/src/app.ids")).unwrap(),
-                    "@framing = \"com.acme.lines@1\"\nprotocol Chat {\n    function ping();\n}\n"
+                    "@envelope = \"com.acme.lines@1\"\nprotocol Chat {\n    function ping();\n}\n"
                         .into(),
                 ),
                 SourceFile::of_dependency(
@@ -1790,7 +1791,7 @@ encodings = {
             let _ = std::fs::remove_dir_all(&root);
             context.used.unwrap()
         };
-        // No format named: the package's is `packed@1`, but a JSON payload
+        // No format named: the package's is `comline.packed@1`, but a JSON payload
         // needs `json@1`'s mapping too.
         let json = used(Some("json"));
         assert!(json.contains("json@1"), "{json:?}");
@@ -1804,7 +1805,7 @@ encodings = {
             "app".to_string(),
             IncrementalInterpreter::from_declarations(
                 crate::parser::parse(
-                    "@framing = \"com.acme.lines@1\"\nprotocol Chat {\n    function ping();\n}\n",
+                    "@envelope = \"com.acme.lines@1\"\nprotocol Chat {\n    function ping();\n}\n",
                 )
                 .unwrap()
                 .document
@@ -1815,9 +1816,9 @@ encodings = {
         let mut units: Vec<&mut [comline_core::schema::ir::frozen::unit::FrozenUnit]> =
             schemas.iter_mut().map(|(_, u)| u.as_mut_slice()).collect();
         apply_package_wire(&mut units, &[]);
-        let mut declared = ConfigUnit::Encoding {
+        let mut declared = ConfigUnit::WireDeclaration {
             name: "com.acme.lines@1".into(),
-            kind: EncodingKind::Framing,
+            kind: WireKind::Envelope,
             profile_hash: String::new(),
             map: BTreeMap::new(),
             establishes: Vec::new(),
@@ -1827,11 +1828,11 @@ encodings = {
             directions: None,
             facts: BTreeMap::new(),
         };
-        if let ConfigUnit::Encoding { calls, .. } = &mut declared {
+        if let ConfigUnit::WireDeclaration { calls, .. } = &mut declared {
             *calls = Some("by_name".into());
         }
         assert_eq!(
-            comline_codegen::encodings::used_as_declared(
+            comline_codegen::wire::used_as_declared(
                 &schemas,
                 annotations::DEFAULT_FORMAT,
                 official::units(),
@@ -1861,24 +1862,24 @@ encodings = {
         let plain = "protocol Chat {\n    function ping();\n}\n";
         assert_eq!(
             used("", plain),
-            set(&["packed@1", "datagram@3", "comline@2"])
+            set(&["comline.packed@1", "comline.call@3", "comline.handshake@2"])
         );
-        // The old framing stated keeps the old handshake.
+        // The old envelope stated keeps the old handshake.
         assert_eq!(
-            used("wire = { framing = \"datagram@2\" }\n", plain),
-            set(&["packed@1", "datagram@2", "comline@1"])
+            used("wire = { envelope = \"comline.call@2\" }\n", plain),
+            set(&["comline.packed@1", "comline.call@2", "comline.handshake@1"])
         );
-        // A protocol off `datagram@3` keeps `comline@1` for the package.
+        // A protocol off `comline.call@3` keeps `comline.handshake@1` for the package.
         let mixed = "protocol Chat {\n    function ping();\n}\n\
-            @framing = \"jsonrpc\"\nprotocol Rpc {\n    function ping();\n}\n";
+            @envelope = \"jsonrpc\"\nprotocol Rpc {\n    function ping();\n}\n";
         assert_eq!(
             used("", mixed),
-            set(&["packed@1", "json@1", "jsonrpc", "datagram@3", "comline@1"])
+            set(&["comline.packed@1", "json@1", "jsonrpc@1", "comline.call@3", "comline.handshake@1"])
         );
         // A stated handshake wins.
         assert_eq!(
-            used("handshake = \"none\"\n", plain),
-            set(&["packed@1", "datagram@3"])
+            used("wire = { handshake = \"none\" }\n", plain),
+            set(&["comline.packed@1", "comline.call@3"])
         );
     }
 }

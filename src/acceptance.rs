@@ -435,7 +435,7 @@ mod tests {
             "Billing".to_string(),
             Acceptance::Set(vec![
                 Guarantee::SchemaAgreement,
-                Guarantee::EncodingAgreement,
+                Guarantee::WireAgreement,
             ]),
         )])
     }
@@ -448,7 +448,7 @@ mod tests {
             updated,
             format!(
                 "{HEAD}dependencies = {{\n    billing = {{\n        path = \"../billing\"\n        \
-                 accept_unverified = {{ Billing = [\"schema_agreement\", \"encoding_agreement\"] }}\n    }}\n}}\n"
+                 accept_unverified = {{ Billing = [\"schema_agreement\", \"wire_agreement\"] }}\n    }}\n}}\n"
             )
         );
         assert_eq!(
@@ -466,7 +466,7 @@ mod tests {
             updated,
             format!(
                 "{HEAD}dependencies = {{\n    billing = {{ path = \"../billing\" accept_unverified = \
-                 {{ Billing = [\"schema_agreement\", \"encoding_agreement\"] }} }}\n}}\n"
+                 {{ Billing = [\"schema_agreement\", \"wire_agreement\"] }} }}\n}}\n"
             )
         );
     }
@@ -482,7 +482,7 @@ mod tests {
             updated,
             format!(
                 "{HEAD}dependencies = {{\n    billing = {{\n        accept_unverified = \
-                 {{ Billing = [\"schema_agreement\", \"encoding_agreement\"] }}\n        path = \"../billing\"\n    }}\n}}\n"
+                 {{ Billing = [\"schema_agreement\", \"wire_agreement\"] }}\n        path = \"../billing\"\n    }}\n}}\n"
             )
         );
     }

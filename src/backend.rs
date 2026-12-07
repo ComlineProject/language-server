@@ -554,7 +554,7 @@ impl LanguageServer for Backend {
         // Use our hover handler
         let found =
             crate::handlers::hovers::ids::get_hover_info_with_project(&document.text, &uri, position, &other_files);
-        // On a protocol's name, `@framing` or `@handshake`: what it speaks
+        // On a protocol's name, `@envelope` or `@handshake`: what it speaks
         // and which guarantees it keeps, as `comline inspect` shows them.
         Ok(crate::handlers::protocol_summary::extend(
             found,
@@ -952,7 +952,7 @@ impl Backend {
         }
 
         // What an open `comline.toml` is checked against - the package's
-        // languages, encodings and schemas - may have just changed.
+        // languages, wire entries and schemas - may have just changed.
         for uri in self
             .documents
             .get_all_uris()

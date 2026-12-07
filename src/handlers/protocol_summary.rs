@@ -1,10 +1,10 @@
-//! Hover on a protocol's name, or on its `@framing` or `@handshake`: what it
+//! Hover on a protocol's name, or on its `@envelope` or `@handshake`: what it
 //! resolves to on the wire, where each choice came from, and which
 //! guarantees it keeps. The same summary as `comline inspect`, from the same
 //! model (`comline_core::inspect`).
 //!
 //! It needs the package compiled, as `comline inspect` does: the package's
-//! `wire` and `handshake` defaults and the encodings it can see all count.
+//! `wire` defaults and the wire entries it can see all count.
 //! The package is compiled from disk, with nothing fetched, so it shows the
 //! last saved state; a package that doesn't compile that way shows nothing.
 //!
@@ -26,7 +26,7 @@ use lsp_types::{Hover, HoverContents, MarkedString, Position, Url};
 
 use crate::util::{position_to_offset, word_range_at};
 
-/// The protocol a hover at `offset` is about: its name, or an `@framing` /
+/// The protocol a hover at `offset` is about: its name, or an `@envelope` /
 /// `@handshake` written on it. `word` is the word under the cursor and
 /// `annotation_key` whether an `@` precedes it.
 pub fn target(
@@ -45,7 +45,7 @@ pub fn target(
             continue;
         }
         if annotation_key {
-            if matches!(word, "framing" | "handshake")
+            if matches!(word, "envelope" | "handshake")
                 && protocol
                     .annotations()
                     .iter()
@@ -104,7 +104,7 @@ fn choices(p: &ProtocolSummary) -> String {
     let mut out = String::from("**On the wire**\n\n| | | from |\n|---|---|---|\n");
     for (key, choice) in [
         ("format", &p.format),
-        ("framing", &p.framing),
+        ("envelope", &p.envelope),
         ("handshake", &p.handshake),
     ] {
         let mut value = format!("`{}`", choice.value);
@@ -118,11 +118,10 @@ fn choices(p: &ProtocolSummary) -> String {
         }
         let from = match choice.source {
             Source::Annotation => format!("`@{key}`"),
-            Source::PackageDefault if key == "handshake" => "config.idp `handshake`".to_string(),
             Source::PackageDefault => format!("config.idp `wire.{key}`"),
             Source::CoreDefault => "core's default".to_string(),
-            // Whichever framing writes its payloads as JSON, by its facts.
-            Source::Framing => format!("implied by `{}`", p.framing.value),
+            // Whichever envelope writes its payloads as JSON, by its facts.
+            Source::Envelope => format!("implied by `{}`", p.envelope.value),
         };
         out.push_str(&format!("| {key} | {value} | {from} |\n"));
     }
@@ -161,17 +160,17 @@ fn choices(p: &ProtocolSummary) -> String {
     }
     // Core's defaults moved (runtime#15): a package released before that and
     // taking them now gets them frozen in, a wire change.
-    let takes_new_default = (p.framing.source == Source::CoreDefault
-        && p.framing.value == annotations::DEFAULT_FRAMING)
+    let takes_new_default = (p.envelope.source == Source::CoreDefault
+        && p.envelope.value == annotations::DEFAULT_ENVELOPE)
         || (p.handshake.source == Source::CoreDefault
             && p.handshake.value == annotations::DEFAULT_HANDSHAKE);
     if takes_new_default {
         out.push_str(&format!(
-            "\n*Core's defaults are `{}` and `{}` since `comline@2`. A package released before then, taking them, \
-             takes a breaking bump (minor in 0.x) on its next release. Stating `wire.framing = \"{}\"` keeps the old wire.*\n",
-            annotations::DEFAULT_FRAMING,
+            "\n*Core's defaults are `{}` and `{}` since `comline.handshake@2`. A package released before then, taking them, \
+             takes a breaking bump (minor in 0.x) on its next release. Stating `wire.envelope = \"{}\"` keeps the old wire.*\n",
+            annotations::DEFAULT_ENVELOPE,
             annotations::DEFAULT_HANDSHAKE,
-            annotations::IMPLICIT_FRAMING,
+            annotations::IMPLICIT_ENVELOPE,
         ));
     }
 
@@ -374,7 +373,7 @@ fn marker_site(marker: &ChainMarker) -> String {
 }
 
 /// `hover` with the summary added, when the cursor at `position` in
-/// `source` (the file at `uri`) is on a protocol's name or on its `@framing`
+/// `source` (the file at `uri`) is on a protocol's name or on its `@envelope`
 /// or `@handshake`, and the package compiles. Otherwise `hover` unchanged.
 ///
 /// `unsaved` says whether the package's view differs from disk (see
@@ -525,7 +524,7 @@ mod tests {
     }
 
     const SCHEMA: &str = "protocol Orders {\n    function place(id: u64) -> bool;\n}\n\n\
-        @framing = { name = \"jsonrpc\", method_names = \"qualified\" }\n\
+        @envelope = { name = \"jsonrpc\", method_names = \"qualified\" }\n\
         @handshake = \"none\"\n\
         @unverified = \"the 2009 gateway\"\n\
         protocol Legacy {\n    function Legacy();\n}\n";
@@ -541,10 +540,10 @@ mod tests {
     }
 
     #[test]
-    fn a_protocols_name_framing_and_handshake_are_targets() {
+    fn a_protocols_name_envelope_and_handshake_are_targets() {
         assert_eq!(target_at(at("Orders", 0)).as_deref(), Some("Orders"));
         assert_eq!(target_at(at("Legacy", 0)).as_deref(), Some("Legacy"));
-        assert_eq!(target_at(at("framing", 0)).as_deref(), Some("Legacy"));
+        assert_eq!(target_at(at("envelope", 0)).as_deref(), Some("Legacy"));
         assert_eq!(target_at(at("handshake", 0)).as_deref(), Some("Legacy"));
         // Not a protocol's name or its wire annotations.
         assert_eq!(target_at(at("unverified", 0)), None);
@@ -565,13 +564,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         package(
             &root,
-            "wire = { framing = \"datagram@1\" }\n\
-             settings = { annotations = { unverified = { allowed = true } framing = { allowed = true } } }\n",
+            "wire = { envelope = \"comline.call@1\" }\n\
+             settings = { annotations = { unverified = { allowed = true } envelope = { allowed = true } } }\n",
             SCHEMA,
         );
         let orders = summary(&root, "api", "Orders").unwrap();
         assert!(
-            markdown(&orders).contains("| framing | `datagram` | config.idp `wire.framing` |"),
+            markdown(&orders).contains("| envelope | `comline.call@1` | config.idp `wire.envelope` |"),
             "{}",
             markdown(&orders)
         );
@@ -580,13 +579,13 @@ mod tests {
         assert_eq!(
             markdown(&legacy),
             "**On the wire**\n\n| | | from |\n|---|---|---|\n\
-             | format | `json@1` | implied by `jsonrpc` |\n\
-             | framing | `jsonrpc` (method_names = qualified) | `@framing` |\n\
+             | format | `json@1` | implied by `jsonrpc@1` |\n\
+             | envelope | `jsonrpc@1` (method_names = qualified) | `@envelope` |\n\
              | handshake | `none` | `@handshake` |\n\
              \n**Guarantees**\n\n| guarantee | | why | accepted |\n|---|---|---|---|\n\
              | schema agreement | **given up** | handshake `none` | by each consumer |\n\
-             | encoding agreement | **given up** | handshake `none` | by each consumer |\n\
-             | encoding conformance | held |  |  |\n\
+             | wire agreement | **given up** | handshake `none` | by each consumer |\n\
+             | wire conformance | held |  |  |\n\
              | version honesty | held |  |  |\n\
              | bounded size | held |  |  |\n\
              \n`@unverified`: \"the 2009 gateway\"\n\
@@ -595,7 +594,7 @@ mod tests {
              1.\n   \
              - `shop`: acknowledged by protocol `Legacy`: \"the 2009 gateway\"\n   \
              - ends at: the protocol's `@handshake = \"none\"`\n\
-             \n*encoding agreement*, through 1 chain:\n\n\
+             \n*wire agreement*, through 1 chain:\n\n\
              1.\n   \
              - `shop`: acknowledged by protocol `Legacy`: \"the 2009 gateway\"\n   \
              - ends at: the protocol's `@handshake = \"none\"`\n"
@@ -649,9 +648,9 @@ mod tests {
             "dependency": false,
             "schema": "api",
             "name": "Orders",
-            "format": choice("packed@1"),
-            "framing": choice("datagram@3"),
-            "handshake": choice("comline@2"),
+            "format": choice("comline.packed@1"),
+            "envelope": choice("comline.call@3"),
+            "handshake": choice("comline.handshake@2"),
             "unverified": true,
             "guarantees": [
                 {
@@ -834,9 +833,9 @@ mod tests {
         package(&root, "", "protocol Plain {\n    function ping();\n}\n");
         let plain = markdown(&summary(&root, "api", "Plain").unwrap());
         for row in [
-            "| format | `packed@1` | core's default |",
-            "| framing | `datagram@3` | core's default |",
-            "| handshake | `comline@2` | core's default |",
+            "| format | `comline.packed@1` | core's default |",
+            "| envelope | `comline.call@3` | core's default |",
+            "| handshake | `comline.handshake@2` | core's default |",
             "| `scope` | `protocol` | default; policy: each end applies its own |",
             "| `newer_consumer` | `degrade` | default; policy: each end applies its own |",
             "| `same_version_differs` | `refuse` | default; policy: each end applies its own |",
@@ -846,17 +845,17 @@ mod tests {
             assert!(plain.contains(row), "{row}\n{plain}");
         }
 
-        // Parameters written in config.idp; the old framing stated keeps
+        // Parameters written in config.idp; the old envelope stated keeps
         // the implicit pair and no note.
         package(
             &root,
-            "handshake = { name = \"comline@2\" exchange = \"symmetric\" }\n",
+            "wire = { handshake = { name = \"comline.handshake@2\" exchange = \"symmetric\" } }\n",
             "protocol Plain {\n    function ping();\n}\n",
         );
         let written = markdown(&summary(&root, "api", "Plain").unwrap());
         assert!(
             written.contains(
-                "| handshake | `comline@2` (exchange = symmetric) | config.idp `handshake` |"
+                "| handshake | `comline.handshake@2` (exchange = symmetric) | config.idp `wire.handshake` |"
             ),
             "{written}"
         );
@@ -871,16 +870,16 @@ mod tests {
 
         package(
             &root,
-            "wire = { framing = \"datagram@2\" }\n",
+            "wire = { envelope = \"comline.call@2\" }\n",
             "protocol Plain {\n    function ping();\n}\n",
         );
         let old = markdown(&summary(&root, "api", "Plain").unwrap());
         assert!(
-            old.contains("| framing | `datagram@2` | config.idp `wire.framing` |"),
+            old.contains("| envelope | `comline.call@2` | config.idp `wire.envelope` |"),
             "{old}"
         );
         assert!(
-            old.contains("| handshake | `comline@1` | core's default |"),
+            old.contains("| handshake | `comline.handshake@1` | core's default |"),
             "{old}"
         );
         assert!(
@@ -1025,8 +1024,8 @@ mod tests {
         let hover = hover_with_open(&root, ORDERS, &[("src/other.ids", &other)], "Orders");
         assert!(says_save_first(&hover), "{hover}");
 
-        // The package's `config.idp`: its `wire` and `handshake` defaults.
-        let edited = format!("{manifest}handshake = \"none\"\n");
+        // The package's `config.idp`: its `wire` defaults.
+        let edited = format!("{manifest}wire = {{ handshake = \"none\" }}\n");
         let hover = hover_with_open(&root, ORDERS, &[("config.idp", &edited)], "Orders");
         assert!(says_save_first(&hover), "{hover}");
 

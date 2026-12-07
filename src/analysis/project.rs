@@ -74,12 +74,12 @@ pub struct Project<'a> {
     /// a malformed shape) - `settings` above is left empty in that case.
     /// Surfaced as a diagnostic on the manifest's `settings` line.
     pub settings_error: Option<String>,
-    /// The encodings the package's `config.idp` and its dependencies'
-    /// declare under `encodings`, by name and kind - what `@framing` and
+    /// The wire entries the package's `config.idp` and its dependencies'
+    /// declare under `wire.declares`, by name and kind - what `@envelope` and
     /// `@handshake` may name beyond the official ones.
-    pub encodings: Vec<(String, comline_core::encodings::EncodingKind)>,
-    /// The package's `config.idp` as core freezes it: its `wire` and
-    /// `handshake` defaults, the encodings it declares with their facts. `None`
+    pub wire_entries: Vec<(String, comline_core::wire::WireKind)>,
+    /// The package's `config.idp` as core freezes it: its `wire`
+    /// defaults, the wire entries it declares with their facts. `None`
     /// without a manifest in view, or one core can't interpret: nothing is
     /// then known of the package's wire.
     pub config: Option<Vec<ConfigUnit>>,
@@ -90,14 +90,14 @@ pub struct Project<'a> {
     /// its own schemas' default bounds come from.
     pub dependency_settings: BTreeMap<String, comline_core::settings::SettingsDict>,
     /// Whether the view holds everything `comline build` judges `@unverified`
-    /// by: see [`Project::encodings_for`]. When it doesn't, a claim that a
+    /// by: see [`Project::wire_entries_for`]. When it doesn't, a claim that a
     /// protocol gives nothing up can't be made.
-    pub encodings_complete: bool,
+    pub wire_entries_complete: bool,
     /// The edition `config.idp` names (core#102): what its schemas are
     /// checked for deprecated words against. The newest without one.
     pub edition: comline_core::edition::Edition,
     /// The entries of `config.idp`'s `connections` table (core#301): the
-    /// sets it states encodings for.
+    /// sets it states a wire for.
     pub connections: Vec<crate::analysis::connections::TableEntry>,
 }
 
@@ -161,7 +161,7 @@ impl<'a> Project<'a> {
     }
 
     /// `docs` and nothing else: no manifest, so no dependencies, settings or
-    /// encodings.
+    /// wire entries.
     fn empty(docs: Vec<ProjectDoc<'a>>) -> Self {
         Self {
             docs,
@@ -173,11 +173,11 @@ impl<'a> Project<'a> {
             package_docs: BTreeMap::new(),
             settings: Default::default(),
             settings_error: None,
-            encodings: vec![],
+            wire_entries: vec![],
             config: None,
             dependency_configs: vec![],
             dependency_settings: BTreeMap::new(),
-            encodings_complete: false,
+            wire_entries_complete: false,
             edition: comline_core::edition::Edition::LATEST,
             connections: vec![],
         }
@@ -203,8 +203,8 @@ impl<'a> Project<'a> {
                     // A dependency's own manifest: what its package says about itself.
                     Some(name) => {
                         project
-                            .encodings
-                            .extend(source::declared_encodings(input.text));
+                            .wire_entries
+                            .extend(source::declared_wire_entries(input.text));
                         let frozen = source::frozen_config(
                             input.text,
                             source::disk_path(input.uri).as_deref(),
@@ -230,8 +230,8 @@ impl<'a> Project<'a> {
                             .map(|congregation| congregation.name.value)
                             .unwrap_or_default();
                         project
-                            .encodings
-                            .extend(source::declared_encodings(input.text));
+                            .wire_entries
+                            .extend(source::declared_wire_entries(input.text));
                         project.dependencies = source::declared_dependencies(input.text);
                         project.languages = source::declared_languages(input.text);
                         project.edition = source::declared_edition(input.text);
@@ -274,7 +274,7 @@ impl<'a> Project<'a> {
         // those declaring dependencies the view doesn't hold; and a package
         // setting that resolved. (A schema that doesn't parse might be the
         // one that states the package's handshake.)
-        project.encodings_complete = own_frozen
+        project.wire_entries_complete = own_frozen
             && project.settings_error.is_none()
             && project.unparsed.is_empty()
             && project.dependencies.iter().all(|declared| {
@@ -290,33 +290,33 @@ impl<'a> Project<'a> {
     }
 
     /// What core's guarantee check reads of `docs[doc]`'s package: the
-    /// encodings its manifest and its dependencies' declare, and its `wire`
-    /// defaults - core's [`Encodings::of`], from the manifests this view has
+    /// wire entries its manifest and its dependencies' declare, and its `wire`
+    /// defaults - core's [`WireEntries::of`], from the manifests this view has
     /// rather than a `ProjectContext` (which holds `Rc`s, and so can't live in
     /// a view an async server holds).
     ///
-    /// [`Encodings::complete`] says whether the view is the whole picture. Where
+    /// [`WireEntries::complete`] says whether the view is the whole picture. Where
     /// it isn't - no manifest, a profile or a dependency that can't be read,
     /// a dependency's own dependencies not in view - the answer is core's
     /// incomplete one, which skips what it can't see instead of guessing.
     /// A dependency's own schemas are judged by its own package, not this one.
     ///
-    /// [`Encodings::of`]: comline_core::schema::ir::unverified::Encodings::of
-    /// [`Encodings::complete`]: comline_core::schema::ir::unverified::Encodings::complete
-    pub fn encodings_for(&self, doc: usize) -> comline_core::schema::ir::unverified::Encodings<'_> {
+    /// [`WireEntries::of`]: comline_core::schema::ir::unverified::WireEntries::of
+    /// [`WireEntries::complete`]: comline_core::schema::ir::unverified::WireEntries::complete
+    pub fn wire_entries_for(&self, doc: usize) -> comline_core::schema::ir::unverified::WireEntries<'_> {
         use comline_core::package::config::ir::frozen;
-        use comline_core::schema::idl::annotations::DEFAULT_FRAMING;
+        use comline_core::schema::idl::annotations::DEFAULT_ENVELOPE;
 
         let (Some(own), None) = (self.config.as_deref(), self.docs[doc].dependency) else {
             return Default::default();
         };
         let dependencies = self.dependency_configs.iter().flat_map(|(_, units)| units);
-        let (format, framing) = frozen::wire(own);
-        comline_core::schema::ir::unverified::Encodings {
+        let (format, envelope) = frozen::wire(own);
+        comline_core::schema::ir::unverified::WireEntries {
             declared: own.iter().chain(dependencies).collect(),
             format,
-            framing: Some(framing.unwrap_or(DEFAULT_FRAMING)),
-            complete: self.encodings_complete,
+            envelope: Some(envelope.unwrap_or(DEFAULT_ENVELOPE)),
+            complete: self.wire_entries_complete,
         }
     }
 
@@ -325,11 +325,11 @@ impl<'a> Project<'a> {
         &self,
     ) -> Vec<(
         String,
-        comline_core::package::config::ir::interpreter::freezing::SetEncodings,
+        comline_core::package::config::ir::interpreter::freezing::SetWire,
     )> {
         self.connections
             .iter()
-            .map(|entry| (entry.name.clone(), entry.encodings.clone()))
+            .map(|entry| (entry.name.clone(), entry.wire.clone()))
             .collect()
     }
 

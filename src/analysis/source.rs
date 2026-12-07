@@ -191,7 +191,7 @@ pub fn declared_languages(manifest: &str) -> Vec<DeclaredLanguage> {
 /// manifest is in view: Comline's built-in defaults.
 ///
 /// The editor used to fall back to an *empty* dict when it could not see a
-/// manifest, which made it disagree with every build. `@framing` is the
+/// manifest, which made it disagree with every build. `@envelope` is the
 /// visible case - it is forbidden by the built-in default, so hover
 /// called it "allowed by default" and completion offered it without
 /// comment, and accepting that suggestion produced a hard build error.
@@ -223,12 +223,12 @@ pub fn declared_settings(manifest: &str) -> comline_core::settings::SettingsDict
     // manifest that is mid-edit, unreadable, or outright invalid tells us
     // nothing about the package's settings - but it does not remove the
     // floor every package has underneath its own. Falling back to empty
-    // made the editor claim `@framing` was allowed by default in exactly
+    // made the editor claim `@envelope` was allowed by default in exactly
     // the situations where it could not tell.
     let Some(mut congregation) = parser::parse_congregation(manifest) else {
         return base_settings();
     };
-    without_encodings(&mut congregation);
+    without_wire_entries(&mut congregation);
 
     let is_cross_package_reference = congregation.assignments.iter().any(|a| {
         let a = &a.value;
@@ -263,7 +263,7 @@ pub fn manifest_error(manifest: &str, path: Option<&std::path::Path>) -> Option<
 
     let mut congregation = parser::parse_congregation(manifest)?;
     let context = match path {
-        // On disk, `encodings` is checked as a build checks it: each
+        // On disk, `wire.declares` is checked as a build checks it: each
         // profile read from beside the manifest.
         Some(path) => {
             ProjectContext::with_config_from_origin(Origin::Disk(path.to_path_buf()), congregation)
@@ -271,7 +271,7 @@ pub fn manifest_error(manifest: &str, path: Option<&std::path::Path>) -> Option<
         // Elsewhere there is no directory to read a profile from, so the
         // entries are left to the build rather than reported as unreadable.
         None => {
-            without_encodings(&mut congregation);
+            without_wire_entries(&mut congregation);
             ProjectContext::with_config(congregation)
         }
     };
@@ -280,17 +280,26 @@ pub fn manifest_error(manifest: &str, path: Option<&std::path::Path>) -> Option<
         .map(|e| e.to_string())
 }
 
-/// Where in `manifest` a [`manifest_error`] belongs: the top-level entry it's
-/// about when that's `handshake` (its name or parameters), else the start
-/// of the file.
+/// Where in `manifest` a [`manifest_error`] belongs: the entry it's about
+/// when that's `wire.handshake` (its name or parameters), else the start of
+/// the file.
 pub fn manifest_error_span(manifest: &str, message: &str) -> (usize, usize) {
+    use comline_core::package::config::idl::grammar::Value;
+
     let about = "handshake";
     if !message.contains(about) {
         return (0, 0);
     }
     parser::parse_congregation(manifest)
         .and_then(|congregation| {
-            congregation
+            let wire = congregation
+                .assignments
+                .iter()
+                .find(|a| a.value.key.text() == "wire")?;
+            let Value::Dictionary(fields) = &wire.value.value else {
+                return None;
+            };
+            fields
                 .assignments
                 .iter()
                 .find(|a| a.value.key.text() == about)
@@ -299,23 +308,23 @@ pub fn manifest_error_span(manifest: &str, message: &str) -> (usize, usize) {
         .unwrap_or((0, 0))
 }
 
-/// What a manifest freezes to, for the wire and encodings the guarantee check
+/// What a manifest freezes to, for the wire and wire entries the guarantee check
 /// reads: core's own interpretation of `config.idp`, as `comline build` makes
 /// it.
 pub struct FrozenConfig {
     /// The frozen units, or `None` when the manifest can't be interpreted (it
     /// doesn't parse, or the build would refuse it): then nothing is known of
-    /// the package's wire or encodings.
+    /// the package's wire or wire entries.
     pub units: Option<Vec<comline_core::package::config::ir::frozen::FrozenUnit>>,
-    /// Whether `units` holds every encoding the manifest declares. An
-    /// encoding freezes with the facts its profile states and whether vectors
+    /// Whether `units` holds every wire entry the manifest declares. A
+    /// wire entry freezes with the facts its profile states and whether vectors
     /// sit beside it, which only the package's directory can say: where the
     /// manifest isn't on disk, or a profile can't be read, the entries are
     /// left out and this is `false`.
     pub complete: bool,
 }
 
-/// `manifest` interpreted by core, its `encodings` read from the profiles
+/// `manifest` interpreted by core, its `wire.declares` read from the profiles
 /// beside it when `path` (where the manifest lives on disk, if it does) allows.
 ///
 /// `settings` is left out: it can be a cross-package reference, which has
@@ -335,12 +344,9 @@ pub fn frozen_config(manifest: &str, path: Option<&std::path::Path>) -> FrozenCo
     congregation
         .assignments
         .retain(|a| a.value.key.text() != "settings");
-    let declares_encodings = congregation
-        .assignments
-        .iter()
-        .any(|a| a.value.key.text() == "encodings");
+    let declares_wire_entries = wire_declares(&congregation).is_some();
 
-    if let Some(path) = path.filter(|_| declares_encodings) {
+    if let Some(path) = path.filter(|_| declares_wire_entries) {
         let context = ProjectContext::with_config_from_origin(
             Origin::Disk(path.to_path_buf()),
             congregation.clone(),
@@ -353,11 +359,11 @@ pub fn frozen_config(manifest: &str, path: Option<&std::path::Path>) -> FrozenCo
         }
     }
     // Without the profiles: the rest of the manifest is still what it says.
-    without_encodings(&mut congregation);
+    without_wire_entries(&mut congregation);
     match interpret_context(&ProjectContext::with_config(congregation), None) {
         Ok(units) => FrozenConfig {
             units: Some(units),
-            complete: !declares_encodings,
+            complete: !declares_wire_entries,
         },
         Err(_) => FrozenConfig {
             units: None,
@@ -378,42 +384,72 @@ pub fn disk_path(_: &Url) -> Option<std::path::PathBuf> {
     None
 }
 
-/// `congregation` without its `encodings` key. Core freezes an encoding by
-/// reading its profile from the package directory, which the text alone
-/// doesn't have, so the key is left out wherever only other keys matter.
-/// The names it declares are read by [`declared_encodings`].
-fn without_encodings(congregation: &mut comline_core::package::config::idl::grammar::Congregation) {
-    congregation
+/// `wire.declares` in `congregation`: the wire entries it declares.
+fn wire_declares(
+    congregation: &comline_core::package::config::idl::grammar::Congregation,
+) -> Option<&comline_core::package::config::idl::grammar::Dictionary> {
+    use comline_core::package::config::idl::grammar::Value;
+
+    let wire = congregation
         .assignments
-        .retain(|a| a.value.key.text() != "encodings");
+        .iter()
+        .find(|a| a.value.key.text() == "wire")?;
+    let Value::Dictionary(wire) = &wire.value.value else {
+        return None;
+    };
+    let declares = wire
+        .assignments
+        .iter()
+        .find(|a| a.value.key.text() == "declares")?;
+    match &declares.value.value {
+        Value::Dictionary(entries) => Some(entries),
+        _ => None,
+    }
 }
 
-/// Every encoding `config.idp`'s text declares under `encodings`, by name
-/// and kind (`"com.acme.x@1" = { kind = "framing", ... }`). Read from the
+/// `congregation` without `wire.declares`. Core freezes a wire entry by
+/// reading its profile from the package directory, which the text alone
+/// doesn't have, so the key is left out wherever only other keys matter.
+/// The names it declares are read by [`declared_wire_entries`].
+fn without_wire_entries(congregation: &mut comline_core::package::config::idl::grammar::Congregation) {
+    use comline_core::package::config::idl::grammar::Value;
+
+    for assignment in &mut congregation.assignments {
+        if assignment.value.key.text() != "wire" {
+            continue;
+        }
+        if let Value::Dictionary(wire) = &mut assignment.value.value {
+            wire.assignments.retain(|a| a.value.key.text() != "declares");
+        }
+    }
+}
+
+/// Every wire entry `config.idp`'s text declares under `wire.declares`, by name
+/// and kind (`"com.acme.x@1" = { kind = "envelope", ... }`). Read from the
 /// text alone, with no profile read, so it works on any file the editor
 /// has: an entry whose `kind` isn't one of the three is left out, and the
 /// build reports it. Empty when the manifest doesn't parse (mid-edit).
-pub fn declared_encodings(manifest: &str) -> Vec<(String, comline_core::encodings::EncodingKind)> {
-    declared_encoding_details(manifest)
+pub fn declared_wire_entries(manifest: &str) -> Vec<(String, comline_core::wire::WireKind)> {
+    declared_wire_details(manifest)
         .into_iter()
         .map(|e| (e.name, e.kind))
         .collect()
 }
 
-/// An encoding `config.idp` declares, with the mappings it suggests per
+/// A wire entry `config.idp` declares, with the mappings it suggests per
 /// language (`map = { rust = { type = "...", package = "..." } }`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeclaredEncoding {
+pub struct DeclaredWireEntry {
     pub name: String,
-    pub kind: comline_core::encodings::EncodingKind,
+    pub kind: comline_core::wire::WireKind,
     /// By language id. An entry whose mapping is malformed is left out, and
     /// the build reports it.
-    pub map: std::collections::BTreeMap<String, comline_core::encodings::EncodingMapping>,
+    pub map: std::collections::BTreeMap<String, comline_core::wire::WireMapping>,
 }
 
-/// [`declared_encodings`], with each encoding's suggested mappings.
-pub fn declared_encoding_details(manifest: &str) -> Vec<DeclaredEncoding> {
-    use comline_core::encodings::{EncodingKind, EncodingMapping};
+/// [`declared_wire_entries`], with each wire entry's suggested mappings.
+pub fn declared_wire_details(manifest: &str) -> Vec<DeclaredWireEntry> {
+    use comline_core::wire::{WireKind, WireMapping};
     use comline_core::package::config::idl::grammar::Value;
 
     let Some(congregation) = parser::parse_congregation(manifest) else {
@@ -424,13 +460,7 @@ pub fn declared_encoding_details(manifest: &str) -> Vec<DeclaredEncoding> {
         _ => None,
     };
     let mut declared = vec![];
-    for assignment in &congregation.assignments {
-        let assignment = &assignment.value;
-        let (true, Value::Dictionary(entries)) =
-            (assignment.key.text() == "encodings", &assignment.value)
-        else {
-            continue;
-        };
+    if let Some(entries) = wire_declares(&congregation) {
         for entry in &entries.assignments {
             let Value::Dictionary(fields) = &entry.value.value else {
                 continue;
@@ -441,9 +471,9 @@ pub fn declared_encoding_details(manifest: &str) -> Vec<DeclaredEncoding> {
                 match (field.value.key.text().as_str(), &field.value.value) {
                     ("kind", value) => {
                         kind = match text(value).as_deref() {
-                            Some("format") => Some(EncodingKind::Format),
-                            Some("framing") => Some(EncodingKind::Framing),
-                            Some("handshake") => Some(EncodingKind::Handshake),
+                            Some("format") => Some(WireKind::Format),
+                            Some("envelope") => Some(WireKind::Envelope),
+                            Some("handshake") => Some(WireKind::Handshake),
                             _ => None,
                         }
                     }
@@ -462,7 +492,7 @@ pub fn declared_encoding_details(manifest: &str) -> Vec<DeclaredEncoding> {
                             if let Some(ty) = part("type") {
                                 map.insert(
                                     language.value.key.text(),
-                                    EncodingMapping {
+                                    WireMapping {
                                         ty,
                                         package: part("package"),
                                         version: part("version"),
@@ -475,7 +505,7 @@ pub fn declared_encoding_details(manifest: &str) -> Vec<DeclaredEncoding> {
                 }
             }
             if let Some(kind) = kind {
-                declared.push(DeclaredEncoding {
+                declared.push(DeclaredWireEntry {
                     name: entry.value.key.text(),
                     kind,
                     map,
@@ -491,25 +521,25 @@ pub fn declared_encoding_details(manifest: &str) -> Vec<DeclaredEncoding> {
 pub struct DeclaredWire {
     /// `wire.format`, else core's default.
     pub format: String,
-    /// `wire.framing`, else core's default.
-    pub framing: String,
-    /// `handshake`, by name, if the package states one.
+    /// `wire.envelope`, else core's default.
+    pub envelope: String,
+    /// `wire.handshake`, by name, if the package states one.
     pub handshake: Option<String>,
 }
 
 impl Default for DeclaredWire {
     fn default() -> Self {
-        use comline_core::schema::idl::annotations::{DEFAULT_FORMAT, DEFAULT_FRAMING};
+        use comline_core::schema::idl::annotations::{DEFAULT_FORMAT, DEFAULT_ENVELOPE};
         DeclaredWire {
             format: DEFAULT_FORMAT.to_string(),
-            framing: DEFAULT_FRAMING.to_string(),
+            envelope: DEFAULT_ENVELOPE.to_string(),
             handshake: None,
         }
     }
 }
 
-/// The wire `config.idp`'s text declares (`wire = { format = ... framing =
-/// ... }`, `handshake`), core's defaults for what it leaves out or when it
+/// The wire `config.idp`'s text declares (`wire = { format = ... envelope =
+/// ... handshake = ... }`), core's defaults for what it leaves out or when it
 /// doesn't interpret.
 pub fn declared_wire(manifest: &str) -> DeclaredWire {
     use comline_core::package::config::ir::frozen;
@@ -519,19 +549,19 @@ pub fn declared_wire(manifest: &str) -> DeclaredWire {
     };
     DeclaredWire {
         format: frozen::wire_format(&units).to_string(),
-        framing: frozen::wire_framing(&units).to_string(),
+        envelope: frozen::wire_envelope(&units).to_string(),
         handshake: frozen::stated_handshake(&units).map(str::to_string),
     }
 }
 
-/// An encoding as declared, before its profile is read: name, kind and
+/// A wire entry as declared, before its profile is read: name, kind and
 /// map, and nothing the profile states.
-pub fn bare_encoding(
+pub fn bare_wire_entry(
     name: String,
-    kind: comline_core::encodings::EncodingKind,
-    map: comline_core::encodings::EncodingMap,
+    kind: comline_core::wire::WireKind,
+    map: comline_core::wire::WireMap,
 ) -> comline_core::package::config::ir::frozen::FrozenUnit {
-    comline_core::package::config::ir::frozen::FrozenUnit::Encoding {
+    comline_core::package::config::ir::frozen::FrozenUnit::WireDeclaration {
         name,
         kind,
         profile_hash: String::new(),
@@ -546,7 +576,7 @@ pub fn bare_encoding(
 }
 
 /// `config.idp`'s text frozen as core freezes it, but for `settings` and
-/// `encodings`, which need what the editor may not have (a dependency's
+/// `wire.declares`, which need what the editor may not have (a dependency's
 /// schemas, the profile files). What core's
 /// `schema::ir::package_wire::apply_package_wire` takes. `None` when it
 /// doesn't parse or interpret (mid-edit).
@@ -561,17 +591,17 @@ pub fn declared_config(
     congregation
         .assignments
         .retain(|a| !matches!(&a.value.key, Key::Identifier(id) if id.value == "settings"));
-    without_encodings(&mut congregation);
+    without_wire_entries(&mut congregation);
     interpret_context(&ProjectContext::with_config(congregation), None).ok()
 }
 
-/// Every encoding `config.idp` declares, frozen as core freezes it, with the
+/// Every wire entry `config.idp` declares, frozen as core freezes it, with the
 /// facts its profile states (`grammar`, `calls`, `directions`), read from
 /// beside the manifest at `path`. Each entry is frozen on its own, so one
 /// that doesn't (a missing profile, mid-edit, no `path`) costs only its own
 /// facts: it's kept with its name, kind and suggested mappings alone, as
-/// [`declared_encoding_details`] reads them, and states nothing.
-pub fn declared_encoding_units(
+/// [`declared_wire_details`] reads them, and states nothing.
+pub fn declared_wire_units(
     manifest: &str,
     path: Option<&std::path::Path>,
 ) -> Vec<comline_core::package::config::ir::frozen::FrozenUnit> {
@@ -583,27 +613,33 @@ pub fn declared_encoding_units(
     let frozen_one = |name: &str| -> Option<ConfigUnit> {
         let path = path?;
         let mut congregation = parser::parse_congregation(manifest)?;
-        let mut encodings = congregation
+        // `wire = { declares = { <name> = ... } }` and nothing else.
+        wire_declares(&congregation)?;
+        let mut wire = congregation
             .assignments
             .iter()
-            .find(|a| a.value.key.text() == "encodings")?
+            .find(|a| a.value.key.text() == "wire")?
             .clone();
-        let Value::Dictionary(entries) = &mut encodings.value.value else {
+        let Value::Dictionary(fields) = &mut wire.value.value else {
+            return None;
+        };
+        fields.assignments.retain(|f| f.value.key.text() == "declares");
+        let Value::Dictionary(entries) = &mut fields.assignments.first_mut()?.value.value else {
             return None;
         };
         entries.assignments.retain(|e| e.value.key.text() == name);
-        congregation.assignments = vec![encodings];
+        congregation.assignments = vec![wire];
         let context =
             ProjectContext::with_config_from_origin(Origin::Disk(path.to_path_buf()), congregation);
         let units = interpret_context(&context, None).ok()?;
         units
             .into_iter()
-            .find(|u| matches!(u, ConfigUnit::Encoding { .. }))
+            .find(|u| matches!(u, ConfigUnit::WireDeclaration { .. }))
     };
-    declared_encoding_details(manifest)
+    declared_wire_details(manifest)
         .into_iter()
         .map(|e| {
-            frozen_one(&e.name).unwrap_or_else(|| bare_encoding(e.name, e.kind, e.map))
+            frozen_one(&e.name).unwrap_or_else(|| bare_wire_entry(e.name, e.kind, e.map))
         })
         .collect()
 }
@@ -770,9 +806,9 @@ mod tests {
 
         let manifest = "congregation app\nspecification_version = 1\n";
         assert_eq!(
-            declared_settings(manifest).get_path("annotations.framing.allowed"),
+            declared_settings(manifest).get_path("annotations.envelope.allowed"),
             Some(&SettingsValue::Bool(false)),
-            "framing is forbidden by Comline's built-in default"
+            "envelope is forbidden by Comline's built-in default"
         );
     }
 
@@ -836,26 +872,26 @@ mod tests {
     }
 
     #[test]
-    fn declared_encodings_reads_names_and_kinds() {
-        use comline_core::encodings::EncodingKind;
+    fn declared_wire_entries_read_names_and_kinds() {
+        use comline_core::wire::WireKind;
         let manifest = "congregation app\nspecification_version = 1\n\
-            encodings = {\n    \"com.acme.x@1\" = { kind = \"format\" profile = \"x.json\" }\n    \
-            \"com.acme.y@1\" = { kind = \"nonsense\" profile = \"y.json\" }\n}\n";
+            wire = { declares = {\n    \"com.acme.x@1\" = { kind = \"format\" profile = \"x.json\" }\n    \
+            \"com.acme.y@1\" = { kind = \"nonsense\" profile = \"y.json\" }\n} }\n";
         assert_eq!(
-            declared_encodings(manifest),
-            vec![("com.acme.x@1".to_string(), EncodingKind::Format)]
+            declared_wire_entries(manifest),
+            vec![("com.acme.x@1".to_string(), WireKind::Format)]
         );
-        assert!(declared_encodings("congregation app\nencodings = {").is_empty());
+        assert!(declared_wire_entries("congregation app\nwire = { declares = {").is_empty());
     }
 
     #[test]
-    fn a_manifest_declaring_encodings_still_says_what_else_it_declares() {
-        // Freezing `encodings` reads each profile from the package
+    fn a_manifest_declaring_wire_entries_still_says_what_else_it_declares() {
+        // Freezing `wire.declares` reads each profile from the package
         // directory, which a manifest's text alone doesn't have; the rest
         // of the manifest is read regardless.
         let manifest = "congregation app\nspecification_version = 1\n\
             code_generation = {\n    languages = {\n        rust#1.85.0 = {}\n    }\n}\n\
-            encodings = {\n    \"com.acme.x@1\" = { kind = \"format\" profile = \"x.json\" }\n}\n";
+            wire = { declares = {\n    \"com.acme.x@1\" = { kind = \"format\" profile = \"x.json\" }\n} }\n";
         assert_eq!(declared_languages(manifest).len(), 1);
         assert_eq!(manifest_error(manifest, None), None);
     }
@@ -962,19 +998,19 @@ mod tests {
     #[test]
     fn a_bad_handshake_parameter_in_the_manifest_is_core_s_sentence_at_handshake() {
         let base = "congregation app\nspecification_version = 1\n";
-        let good = format!("{base}handshake = {{ name = \"comline@2\" scope = \"package\" exchange = symmetric }}\n");
+        let good = format!("{base}wire = {{ handshake = {{ name = \"comline.handshake@2\" scope = \"package\" exchange = symmetric }} }}\n");
         assert_eq!(manifest_error(&good, None), None);
         for (written, says) in [
             (
                 "scope = \"bogus\"",
-                "handshake `comline@2`'s `scope` can't be `bogus`",
+                "handshake `comline.handshake@2`'s `scope` can't be `bogus`",
             ),
             (
                 "speed = \"fast\"",
-                "`speed` isn't a parameter of handshake `comline@2`",
+                "`speed` isn't a parameter of handshake `comline.handshake@2`",
             ),
         ] {
-            let manifest = format!("{base}handshake = {{ name = \"comline@2\" {written} }}\n");
+            let manifest = format!("{base}wire = {{ handshake = {{ name = \"comline.handshake@2\" {written} }} }}\n");
             let err = manifest_error(&manifest, None).expect(written);
             assert!(err.contains(says), "{err}");
             let (start, end) = manifest_error_span(&manifest, &err);
@@ -985,8 +1021,8 @@ mod tests {
             );
         }
         let manifest =
-            format!("{base}handshake = {{ name = \"comline@1\" scope = \"package\" }}\n");
-        let err = manifest_error(&manifest, None).expect("comline@1 takes none");
+            format!("{base}wire = {{ handshake = {{ name = \"comline.handshake@1\" scope = \"package\" }} }}\n");
+        let err = manifest_error(&manifest, None).expect("comline.handshake@1 takes none");
         assert!(err.contains("takes no parameters"), "{err}");
     }
 }

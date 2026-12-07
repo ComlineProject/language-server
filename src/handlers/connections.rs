@@ -4,7 +4,7 @@
 //!
 //! A set is declared by being named, so there is no declaration to go to: what
 //! a hover shows is what the package says of it - the protocols that name it,
-//! and the encodings it runs on - read from source (the frozen IR holds set
+//! and the wire it runs on - read from source (the frozen IR holds set
 //! membership only from IR format 4, core#319).
 //!
 //! `config.idp` is otherwise the client's (`idpSchema.ts`, generated from
@@ -34,7 +34,7 @@ fn protocol_list(members: &[String]) -> String {
 }
 
 /// What a set is and what it runs on, as a hover shows it. `wire` is the
-/// package's `wire` and `handshake`, where the manifest could be read.
+/// package's `wire`, where the manifest could be read.
 pub fn set_hover(set: &Set, wire: Option<&PackageWire>) -> Hover {
     let mut contents = vec![
         code(format!("@connection = {}", set.name)),
@@ -71,9 +71,9 @@ pub fn set_hover(set: &Set, wire: Option<&PackageWire>) -> Hover {
             ));
         }
         lines.push(format!(
-            "- **framing:** `{}` ({})",
-            effective.framing,
-            whose(effective.framing_own)
+            "- **envelope:** `{}` ({})",
+            effective.envelope,
+            whose(effective.envelope_own)
         ));
         lines.push(format!(
             "- **handshake:** `{}` ({})",
@@ -123,10 +123,10 @@ pub fn set_names(sets: &[Set], written: &[String]) -> Vec<CompletionItem> {
             }
             if let Some(entry) = &set.entry {
                 let mut own = vec![];
-                if let Some(framing) = &entry.encodings.framing {
-                    own.push(format!("framing `{framing}`"));
+                if let Some(envelope) = &entry.wire.envelope {
+                    own.push(format!("envelope `{envelope}`"));
                 }
-                if let Some((handshake, _)) = &entry.encodings.handshake {
+                if let Some((handshake, _)) = &entry.wire.handshake {
                     own.push(format!("handshake `{handshake}`"));
                 }
                 if own.is_empty() {
@@ -206,7 +206,7 @@ pub fn idp_completion<S: ProjectSource>(
                 protocol_list(&set.members)
             )),
             documentation: Some(markdown(
-                "States this set's own `wire` and `handshake`; what it leaves out is the \
+                "States this set's own `wire`; what it leaves out is the \
                  package's.",
             )),
             insert_text: Some(format!("{} = {{\n\t$0\n}}", set.name)),
@@ -224,7 +224,7 @@ mod tests {
     use lsp_types::Url;
 
     const MANIFEST: &str =
-        "congregation app\nspecification_version = 1\nhandshake = \"comline@2\"\n";
+        "congregation app\nspecification_version = 1\nwire = { handshake = \"comline.handshake@2\" }\n";
 
     fn file(path: &str, text: &str) -> SourceFile {
         SourceFile::local(
@@ -257,30 +257,30 @@ mod tests {
         );
         assert!(text.contains("`Ops`, `Health` (2 protocols)"), "{text}");
         assert!(
-            text.contains("**framing:** `datagram@3` (the package's)"),
+            text.contains("**envelope:** `comline.call@3` (the package's)"),
             "{text}"
         );
         assert!(
-            text.contains("**handshake:** `comline@2` (the package's)"),
+            text.contains("**handshake:** `comline.handshake@2` (the package's)"),
             "{text}"
         );
     }
 
     #[test]
-    fn a_set_with_its_own_encodings_says_so() {
+    fn a_set_with_its_own_wire_says_so() {
         let manifest = format!(
-            "{MANIFEST}connections = {{\n    public = {{ wire = {{ framing = \"datagram@3\" }} \
-             handshake = {{ name = \"comline@2\" }} }}\n}}\n"
+            "{MANIFEST}connections = {{\n    public = {{ wire = {{ envelope = \"comline.call@3\" \
+             handshake = {{ name = \"comline.handshake@2\" }} }} }}\n}}\n"
         );
         let files = package(&manifest);
         let text = hover_text(set_hover_in("public", None, &files).unwrap());
         assert!(text.contains("**members:** `Health`"), "{text}");
         assert!(
-            text.contains("**framing:** `datagram@3` (the set's own, in `connections`)"),
+            text.contains("**envelope:** `comline.call@3` (the set's own, in `connections`)"),
             "{text}"
         );
         assert!(
-            text.contains("**handshake:** `comline@2` (the set's own, in `connections`)"),
+            text.contains("**handshake:** `comline.handshake@2` (the set's own, in `connections`)"),
             "{text}"
         );
     }
@@ -315,7 +315,7 @@ mod tests {
     #[test]
     fn hovering_a_tables_entry_shows_its_set() {
         let manifest = format!(
-            "{MANIFEST}connections = {{\n    admin = {{ wire = {{ framing = \"datagram@3\" }} }}\n}}\n"
+            "{MANIFEST}connections = {{\n    admin = {{ wire = {{ envelope = \"comline.call@3\" }} }}\n}}\n"
         );
         let files = package(&manifest);
         let line = manifest.lines().position(|l| l.contains("admin")).unwrap() as u32;
@@ -330,7 +330,7 @@ mod tests {
     #[test]
     fn a_table_offers_the_sets_it_has_no_entry_for() {
         let manifest = format!(
-            "{MANIFEST}connections = {{\n    admin = {{ wire = {{ framing = \"datagram@3\" }} }}\n    \n}}\n"
+            "{MANIFEST}connections = {{\n    admin = {{ wire = {{ envelope = \"comline.call@3\" }} }}\n    \n}}\n"
         );
         let files = package(&manifest);
         // On the empty line inside the table.
