@@ -419,7 +419,7 @@ fn a_value_of_several_forms_inserts_the_plainest_and_a_dictionary_its_required_k
     let envelope = annotations::lookup("envelope").unwrap();
     assert_eq!(
         annotation_insert_text(envelope).as_deref(),
-        Some("envelope = \"${1|jsonrpc,comline.call@1,comline.call@2,comline.call@3|}\"$0")
+        Some("envelope = \"${1|jsonrpc@1,comline.call@1,comline.call@2,comline.call@3|}\"$0")
     );
     const KEYS: &[DictKey] = &[
         DictKey {

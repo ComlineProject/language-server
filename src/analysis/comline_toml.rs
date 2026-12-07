@@ -1249,8 +1249,9 @@ pub fn describe_wire_entry(entry: &KnownWireEntry) -> String {
         WireKind::Envelope => "envelope",
         WireKind::Handshake => "handshake",
     };
+    let article = if kind == "envelope" { "an" } else { "a" };
     let mut out = format!(
-        "**`{}`** - a {kind}, declared by {}",
+        "**`{}`** - {article} {kind}, declared by {}",
         entry.name, entry.package
     );
     if entry.map.is_empty() {
@@ -1873,7 +1874,7 @@ wire = { declares = {
             @envelope = \"jsonrpc\"\nprotocol Rpc {\n    function ping();\n}\n";
         assert_eq!(
             used("", mixed),
-            set(&["comline.packed@1", "json@1", "jsonrpc", "comline.call@3", "comline.handshake@1"])
+            set(&["comline.packed@1", "json@1", "jsonrpc@1", "comline.call@3", "comline.handshake@1"])
         );
         // A stated handshake wins.
         assert_eq!(

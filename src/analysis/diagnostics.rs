@@ -287,14 +287,16 @@ impl validation::ImportLookup for ProjectImports<'_, '_> {
         self.names.reaches(name)
     }
 
-    /// Declared by the package's `config.idp` or a dependency's, as far as
-    /// the view has them: core's own `wire::is_declared`, read from
-    /// the manifests' text.
+    /// Declared by the official package, the package's `config.idp` or a
+    /// dependency's, as far as the view has them: core's own
+    /// `wire::is_declared`, read from the manifests' text.
     fn wire_declared(&self, kind: comline_core::wire::WireKind, name: &str) -> bool {
-        self.project
-            .wire_entries
-            .iter()
-            .any(|(n, k)| n == name && *k == kind)
+        comline_core::wire::official::resolve(kind, name).is_some()
+            || self
+                .project
+                .wire_entries
+                .iter()
+                .any(|(n, k)| n == name && *k == kind)
     }
 
     /// What `@unverified` is judged against: the wire entries the package's

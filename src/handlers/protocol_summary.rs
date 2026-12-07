@@ -579,8 +579,8 @@ mod tests {
         assert_eq!(
             markdown(&legacy),
             "**On the wire**\n\n| | | from |\n|---|---|---|\n\
-             | format | `json@1` | implied by `jsonrpc` |\n\
-             | envelope | `jsonrpc` (method_names = qualified) | `@envelope` |\n\
+             | format | `json@1` | implied by `jsonrpc@1` |\n\
+             | envelope | `jsonrpc@1` (method_names = qualified) | `@envelope` |\n\
              | handshake | `none` | `@handshake` |\n\
              \n**Guarantees**\n\n| guarantee | | why | accepted |\n|---|---|---|---|\n\
              | schema agreement | **given up** | handshake `none` | by each consumer |\n\
