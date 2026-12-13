@@ -1169,7 +1169,7 @@ fn generation_problems(
     let Some(schemas) = &context.schemas else {
         return vec![];
     };
-    let envelopes = generation::envelopes(&context.declared);
+    let envelopes = comline_codegen::targets::declared_wire(&context.declared);
     let section_async = analysis
         .entries
         .iter()
