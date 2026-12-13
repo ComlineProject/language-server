@@ -38,18 +38,18 @@ serde_json = "1.0"
 # Pure Rust, so the analysis library still builds for wasm32. The same
 # release line `comline-codegen`'s `toml` 0.8 parses with.
 toml_edit = { version = "0.22", default-features = false, features = ["parse"] }
-comline-core = { git = "https://github.com/ComlineProject/core", rev = "bce5f3af11664e1869821ee0bac7c447b0d7fa3e" }
+comline-core = { git = "https://github.com/ComlineProject/core", rev = "fc02d16353bb097ff598d39076a02acee9707741" }
 # What each generator supports, feature by feature (`comline_codegen::features`)
 # - for warning at a use a declared language can't generate. Only the
 # generators' `SUPPORT` tables are read; nothing is generated. Pinned to the
 # same commits as the CLI, so a build has one `comline-codegen`.
-comline-codegen = { git = "https://github.com/ComlineProject/generation", rev = "cf2883f016f228c4012a148a9a46d2ea349fa21b" }
-comline-codegen-rust = { git = "https://github.com/ComlineProject/comline-rust", rev = "c672bd32247bdb726b8db3fce69a3ad364245433" }
-comline-codegen-typescript = { git = "https://github.com/ComlineProject/comline-typescript", rev = "1792147d251da3379ddd72204a90fd494381adc5" }
+comline-codegen = { git = "https://github.com/ComlineProject/generation", rev = "07ebf2b5a3b9c0c934ea0312ce598965edc76563" }
+comline-codegen-rust = { git = "https://github.com/ComlineProject/comline-rust", rev = "b0372c4bca883093fd4834bf4443bc8d68d9e79f" }
+comline-codegen-typescript = { git = "https://github.com/ComlineProject/comline-typescript", rev = "13d5150fa5072530790dcc0e73d0c38627d8cb54" }
 
 # Document formatting, the same formatter `comline fmt` runs. Pinned to a
 # rev on the same `comline-core` rev as above, so there's one core.
-comline-formatter = { git = "https://github.com/ComlineProject/formatter", rev = "64a030f76465b91bc3db0ddddc58f1316d778f93" }
+comline-formatter = { git = "https://github.com/ComlineProject/formatter", rev = "8dfeed752d7d4af8ec34df1d1e1f7b4191b2245a" }
 
 # `server`-only.
 tower-lsp = { version = "0.20.0", optional = true }
