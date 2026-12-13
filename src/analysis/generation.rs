@@ -27,7 +27,7 @@ use comline_codegen::{
     checks, GenerateRequest, Mode, PackageMeta, Registry, Resolved, TargetLanguage, Unresolved,
 };
 use comline_core::diagnostics::Diagnostic as CoreDiagnostic;
-use comline_core::package::config::ir::frozen::{self as config, FrozenUnit as ConfigUnit};
+use comline_core::package::config::ir::frozen as config;
 use comline_core::schema::ir::compiler::interpreter::incremental::IncrementalInterpreter;
 use comline_core::schema::ir::compiler::settings::severity::resolve_diagnostic_overrides;
 use comline_core::schema::ir::compiler::Compile;
@@ -202,6 +202,8 @@ pub fn request(
         // The package's own schemas alone are here, so there is none to tell
         // from a dependency's.
         provenance: Default::default(),
+        // Every dependency inlined: what the checks here judge.
+        linked: Default::default(),
     }
 }
 

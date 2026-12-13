@@ -1069,10 +1069,7 @@ fn semantic(analysis: &mut Analysis, context: &Context, read: Option<&ComlineTom
                     let name = e.path.last().cloned().unwrap_or_default();
                     let mapping = WireMapping {
                         type_path: e.text.clone().unwrap_or_default(),
-                        package: None,
-                        version: None,
-                        grammar: None,
-                        calls: None,
+                        ..Default::default()
                     };
                     (comline_codegen::wire::canonical(&name), mapping)
                 })
