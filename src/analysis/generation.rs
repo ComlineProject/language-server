@@ -22,12 +22,12 @@ use std::sync::OnceLock;
 use comline_codegen::docs::{self, Topic};
 use comline_codegen::features::{self, Feature, Options, State, Support};
 use comline_codegen::protocol::WireMapping;
-use comline_codegen::versions::LangVersion;
+use comline_codegen::targets;
 use comline_codegen::{
     checks, GenerateRequest, Mode, PackageMeta, Registry, Resolved, TargetLanguage, Unresolved,
 };
-use comline_core::diagnostics::{Diagnostic as CoreDiagnostic, DiagnosticCode};
-use comline_core::package::config::ir::frozen::{self as config, FrozenUnit as ConfigUnit};
+use comline_core::diagnostics::Diagnostic as CoreDiagnostic;
+use comline_core::package::config::ir::frozen as config;
 use comline_core::schema::ir::compiler::interpreter::incremental::IncrementalInterpreter;
 use comline_core::schema::ir::compiler::settings::severity::resolve_diagnostic_overrides;
 use comline_core::schema::ir::compiler::Compile;
@@ -51,8 +51,7 @@ pub const UNRESOLVED_TARGET: &str = "generation::unresolved-target";
 pub const BELOW_DEPENDENCY: &str = "generation::below-dependency";
 /// A declaration past what its generator has verified - the same code
 /// `comline build` warns under, and settings can raise the same way.
-pub const UNVERIFIED_VERSION: DiagnosticCode =
-    DiagnosticCode::warning("generation::unverified-version");
+pub use comline_codegen::targets::UNVERIFIED_VERSION;
 
 fn registry() -> &'static Registry {
     static REGISTRY: OnceLock<Registry> = OnceLock::new();
@@ -134,33 +133,6 @@ pub fn connections_doc(language: &str, version: &str) -> Option<&'static str> {
     docs::link(resolved.generator.docs, Topic::Connections)
 }
 
-/// What each envelope the package can see states, by canonical name: the
-/// wire entries `configs` declare (the package's `config.idp` and its
-/// dependencies'), as `comline generation` reads them for its checks.
-pub fn envelopes<'a>(
-    configs: impl IntoIterator<Item = &'a ConfigUnit>,
-) -> BTreeMap<String, WireMapping> {
-    configs
-        .into_iter()
-        .filter_map(|unit| match unit {
-            ConfigUnit::WireDeclaration {
-                name,
-                grammar,
-                calls,
-                ..
-            } => Some((
-                comline_codegen::wire::canonical(name),
-                WireMapping {
-                    grammar: grammar.clone(),
-                    calls: calls.clone(),
-                    ..Default::default()
-                },
-            )),
-            _ => None,
-        })
-        .collect()
-}
-
 /// The package's own schemas as `comline generation` hands them to its
 /// checks: each by its namespace (`a/b`), frozen with the package's envelope
 /// and handshake in every protocol that doesn't write its own, in namespace
@@ -230,6 +202,8 @@ pub fn request(
         // The package's own schemas alone are here, so there is none to tell
         // from a dependency's.
         provenance: Default::default(),
+        // Every dependency inlined: what the checks here judge.
+        linked: Default::default(),
     }
 }
 
@@ -260,7 +234,7 @@ pub fn connection_diagnostics(project: &Project, doc: usize) -> Vec<Diagnostic> 
         return vec![];
     };
 
-    let envelopes = envelopes(
+    let envelopes = targets::declared_wire(
         config.iter().chain(
             project
                 .dependency_configs
@@ -339,6 +313,18 @@ pub fn declaration_diagnostics(
     settings: &SettingsDict,
     dependencies: &[(String, DeclaredLanguage)],
 ) -> Vec<Diagnostic> {
+    let dependencies: Vec<_> = dependencies
+        .iter()
+        .map(|(name, d)| {
+            (
+                name.clone(),
+                comline_codegen::config::DeclaredLang {
+                    language: d.language.clone(),
+                    lang_version: d.version.clone(),
+                },
+            )
+        })
+        .collect();
     let mut diagnostics = Vec::new();
     for declared in languages {
         let target = format!("{}#{}", declared.language, declared.version);
@@ -366,36 +352,27 @@ pub fn declaration_diagnostics(
                 continue;
             }
         };
-        let highest = dependencies
-            .iter()
-            .filter(|(_, d)| d.language.eq_ignore_ascii_case(&declared.language))
-            .filter_map(|(name, d)| Some((name, d, LangVersion::parse(&d.version)?)))
-            .max_by(|a, b| a.2.cmp(&b.2));
-        if let Some((name, d, minimum)) = highest {
-            if resolved.version < minimum {
-                push(
-                    DiagnosticSeverity::ERROR,
-                    BELOW_DEPENDENCY,
-                    format!(
-                        "dependency `{name}` declares `{}#{}`, and its generated code needs that toolchain - \
-                         declare `{}#{}` or later",
-                        d.language, d.version, declared.language, d.version
-                    ),
-                );
-            }
-        }
-        if !resolved.is_verified() {
-            let versions = resolved.generator.versions;
-            let message = format!(
-                "past what the {} generator has verified (up to {}): it generates as for {}, and the output \
-                 may not build on that toolchain",
-                declared.language,
-                versions.verified_up_to,
-                resolved.boundary()
+        if let Some(targets::TargetError::BelowDependency {
+            dependency,
+            declared: theirs,
+            ..
+        }) = targets::below_dependency(&dependencies, &declared.language, &declared.version)
+        {
+            push(
+                DiagnosticSeverity::ERROR,
+                BELOW_DEPENDENCY,
+                format!(
+                    "dependency `{dependency}` declares `{language}#{theirs}`, and its generated code \
+                     needs that toolchain - declare `{language}#{theirs}` or later",
+                    language = declared.language,
+                ),
             );
+        }
+        if let Some(unverified) = targets::unverified(&declared.language, &resolved) {
+            let message = unverified.message.clone();
             let (warnings, fatal) = resolve_diagnostic_overrides(
                 &[],
-                vec![CoreDiagnostic::new(UNVERIFIED_VERSION, message.clone())],
+                vec![unverified],
                 settings,
                 &SettingsSpans::default(),
             );
