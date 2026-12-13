@@ -12,13 +12,14 @@
 use std::path::{Path, PathBuf};
 
 use comline_core::package::config::dependency::{DependencyConfig, DependencySource};
+use comline_core::package::config::edit;
 use comline_core::package::layout::SCHEMAS_DIR;
 use lsp_types::{Diagnostic, DiagnosticSeverity, Url};
 
 use crate::acceptance;
 use crate::analysis::source::DeclaredLanguage;
 use crate::parser;
-use crate::util::{byte_range_to_lsp_range, comline_diagnostic, keyword_span, word_occurrences};
+use crate::util::{byte_range_to_lsp_range, comline_diagnostic, keyword_span};
 
 
 /// The file every package's manifest is in.
@@ -163,16 +164,16 @@ pub fn dependency_languages(package_dir: &Path, manifest: &str) -> Vec<(String, 
         .collect()
 }
 
-/// The range of a dependency entry's name: the first `name =` after the
-/// `dependencies` keyword.
+/// The range of a dependency entry's name, as core's parse of the manifest
+/// places it; the `dependencies` keyword where it doesn't parse.
 fn entry_range(manifest: &str, name: &str) -> (usize, usize) {
-    let from = manifest.find("dependencies").unwrap_or(0);
-    word_occurrences(&manifest[from..], name)
-        .into_iter()
-        .map(|i| from + i)
-        .find(|&i| manifest[i + name.len()..].trim_start().starts_with('='))
-        .map(|i| (i, i + name.len()))
-        .unwrap_or((from, from))
+    edit::entry(manifest, name).map_or_else(
+        || {
+            let from = manifest.find("dependencies").unwrap_or(0);
+            (from, from)
+        },
+        |entry| entry.name,
+    )
 }
 
 /// A code-less diagnostic at byte `range` of `source`.

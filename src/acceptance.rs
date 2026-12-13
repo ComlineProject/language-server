@@ -22,9 +22,10 @@ use std::path::Path;
 use crate::util::{byte_range_to_lsp_range, comline_diagnostic, file_edit};
 
 use comline_core::package::config::dependency::DependencyConfig;
+use comline_core::package::config::edit::with_acceptance;
 use comline_core::schema::ir::frozen::unit::Guarantee;
 use comline_core::schema::ir::unverified;
-use comline_core::schema::ir::unverified::pin::{written_pins, Acceptance};
+use comline_core::schema::ir::unverified::pin::Acceptance;
 use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, Diagnostic,
     DiagnosticSeverity, NumberOrString, TextEdit, Url,
@@ -201,7 +202,7 @@ fn action(
     for u in accepting {
         accepted.insert(u.protocol.clone(), Acceptance::Set(u.set.clone()));
     }
-    let updated = with_acceptance(manifest, &dependency.name, &accepted)?;
+    let updated = with_acceptance(manifest, &dependency.name, &accepted).ok()?;
     Some(CodeActionOrCommand::CodeAction(CodeAction {
         title,
         kind: Some(CodeActionKind::QUICKFIX),
@@ -234,194 +235,6 @@ fn edit_between(before: &str, after: &str) -> TextEdit {
     }
 }
 
-/// `{ A = ["schema_agreement"] B = [...] }`, as `config.idp` reads it; one
-/// that has a pinned entry is a block, indented from `indent`.
-fn render(accepted: &BTreeMap<String, Acceptance>, indent: &str) -> String {
-    written_pins(accepted, indent, step_of(indent))
-}
-
-/// One indentation level in the style of `indent`: a tab, else four spaces.
-fn step_of(indent: &str) -> &'static str {
-    if indent.starts_with('\t') {
-        "\t"
-    } else {
-        "    "
-    }
-}
-
-/// `manifest` with `name`'s entry carrying `accept_unverified = accepted`,
-/// replacing one already there - the edit `comline deps accept` makes. Every
-/// other byte is left as written.
-fn with_acceptance(
-    manifest: &str,
-    name: &str,
-    accepted: &BTreeMap<String, Acceptance>,
-) -> Option<String> {
-    let tokens = tokens(manifest);
-    let (block_open, block_close) = block(&tokens, 0, manifest.len(), "dependencies")?;
-    let (entry_open, entry_close) = block(&tokens, block_open, block_close, name)?;
-    let close_indent = indent_of(manifest, entry_close);
-    let field_indent = format!("{close_indent}{}", step_of(close_indent));
-
-    if let Some((start, end)) = block(&tokens, entry_open, entry_close, "accept_unverified") {
-        let key = tokens
-            .iter()
-            .rev()
-            .find(|&&(t, at)| at < start && t == Token::Word("accept_unverified"))?
-            .1;
-        let line = format!(
-            "accept_unverified = {}",
-            render(accepted, indent_of(manifest, key))
-        );
-        return Some(format!(
-            "{}{line}{}",
-            &manifest[..key],
-            &manifest[end + 1..]
-        ));
-    }
-
-    let line = format!("accept_unverified = {}", render(accepted, &field_indent));
-    let line_start = manifest[..entry_close].rfind('\n').map_or(0, |i| i + 1);
-    if manifest[line_start..entry_close].trim().is_empty() {
-        // `}` on its own line: a new line before it, indented like the fields.
-        let close_indent = indent_of(manifest, entry_close);
-        let step = if close_indent.starts_with('\t') {
-            "\t"
-        } else {
-            "    "
-        };
-        Some(format!(
-            "{}{close_indent}{step}{line}\n{}",
-            &manifest[..line_start],
-            &manifest[line_start..]
-        ))
-    } else {
-        // A one-line entry (`a = { path = "../a" }`): keep it on one line.
-        Some(format!(
-            "{} {line} {}",
-            manifest[..entry_close].trim_end(),
-            &manifest[entry_close..]
-        ))
-    }
-}
-
-/// The `{` and matching `}` of `key = { ... }` directly inside the brackets
-/// at `open` and `close` (`0` and the length for the top level).
-fn block(
-    tokens: &[(Token<'_>, usize)],
-    open: usize,
-    close: usize,
-    key: &str,
-) -> Option<(usize, usize)> {
-    let inside: Vec<_> = tokens
-        .iter()
-        .copied()
-        .filter(|&(_, at)| (open == 0 || at > open) && at < close)
-        .collect();
-    let mut depth = 0usize;
-    for (i, &(token, _)) in inside.iter().enumerate() {
-        match token {
-            Token::Open => depth += 1,
-            Token::Close => depth = depth.saturating_sub(1),
-            Token::Word(word) if depth == 0 && word == key => {
-                if let [(Token::Equals, _), (Token::Open, block_open), ..] = inside[i + 1..] {
-                    return matching(&inside[i + 2..]).map(|block_close| (block_open, block_close));
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// Given tokens starting at an opening bracket, the offset of its match.
-fn matching(tokens: &[(Token<'_>, usize)]) -> Option<usize> {
-    let mut depth = 0usize;
-    for &(token, at) in tokens {
-        match token {
-            Token::Open => depth += 1,
-            Token::Close if depth == 1 => return Some(at),
-            Token::Close => depth -= 1,
-            _ => {}
-        }
-    }
-    None
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Token<'a> {
-    Word(&'a str),
-    Equals,
-    /// `{` or `[`.
-    Open,
-    /// `}` or `]`.
-    Close,
-    Other,
-}
-
-/// `config.idp`'s tokens with their byte offsets, minus whitespace, comments
-/// (`//`, `/* */`) and string contents.
-fn tokens(text: &str) -> Vec<(Token<'_>, usize)> {
-    let bytes = text.as_bytes();
-    let is_word =
-        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'#' | b'@' | b'.');
-    let mut tokens = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        match b {
-            b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                i = text[i..].find('\n').map_or(bytes.len(), |n| i + n);
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i = text[i + 2..]
-                    .find("*/")
-                    .map_or(bytes.len(), |n| i + 2 + n + 2);
-            }
-            b'"' => {
-                i += 1;
-                while i < bytes.len() && bytes[i] != b'"' {
-                    i += if bytes[i] == b'\\' { 2 } else { 1 };
-                }
-                tokens.push((Token::Other, i));
-                i += 1;
-            }
-            b'{' | b'[' => {
-                tokens.push((Token::Open, i));
-                i += 1;
-            }
-            b'}' | b']' => {
-                tokens.push((Token::Close, i));
-                i += 1;
-            }
-            b'=' => {
-                tokens.push((Token::Equals, i));
-                i += 1;
-            }
-            _ if is_word(b) => {
-                let start = i;
-                while i < bytes.len() && is_word(bytes[i]) {
-                    i += 1;
-                }
-                tokens.push((Token::Word(&text[start..i]), start));
-            }
-            _ if b.is_ascii_whitespace() => i += 1,
-            _ => {
-                tokens.push((Token::Other, i));
-                i += 1;
-            }
-        }
-    }
-    tokens
-}
-
-/// The leading whitespace of the line `at` is on.
-fn indent_of(text: &str, at: usize) -> &str {
-    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
-    let line = &text[start..];
-    &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,61 +253,19 @@ mod tests {
         )])
     }
 
+    /// The quick fix's edit is core's acceptance, as one text edit.
     #[test]
-    fn a_line_goes_before_the_entrys_closing_brace() {
+    fn the_fix_writes_cores_acceptance_as_one_edit() {
         let manifest = format!("{HEAD}dependencies = {{\n    billing = {{\n        path = \"../billing\"\n    }}\n}}\n");
         let updated = with_acceptance(&manifest, "billing", &both()).unwrap();
-        assert_eq!(
-            updated,
-            format!(
-                "{HEAD}dependencies = {{\n    billing = {{\n        path = \"../billing\"\n        \
-                 accept_unverified = {{ Billing = [\"schema_agreement\", \"wire_agreement\"] }}\n    }}\n}}\n"
-            )
+        assert!(
+            updated.contains("accept_unverified = { Billing = [\"schema_agreement\", \"wire_agreement\"] }"),
+            "{updated}"
         );
         assert_eq!(
             apply_edit(&manifest, &edit_between(&manifest, &updated)),
             updated
         );
-    }
-
-    #[test]
-    fn a_one_line_entry_stays_on_one_line() {
-        let manifest =
-            format!("{HEAD}dependencies = {{\n    billing = {{ path = \"../billing\" }}\n}}\n");
-        let updated = with_acceptance(&manifest, "billing", &both()).unwrap();
-        assert_eq!(
-            updated,
-            format!(
-                "{HEAD}dependencies = {{\n    billing = {{ path = \"../billing\" accept_unverified = \
-                 {{ Billing = [\"schema_agreement\", \"wire_agreement\"] }} }}\n}}\n"
-            )
-        );
-    }
-
-    #[test]
-    fn an_existing_acceptance_is_replaced_in_place() {
-        let manifest = format!(
-            "{HEAD}dependencies = {{\n    billing = {{\n        accept_unverified = {{ Billing = [\"schema_agreement\"] }}\n        \
-             path = \"../billing\"\n    }}\n}}\n"
-        );
-        let updated = with_acceptance(&manifest, "billing", &both()).unwrap();
-        assert_eq!(
-            updated,
-            format!(
-                "{HEAD}dependencies = {{\n    billing = {{\n        accept_unverified = \
-                 {{ Billing = [\"schema_agreement\", \"wire_agreement\"] }}\n        path = \"../billing\"\n    }}\n}}\n"
-            )
-        );
-    }
-
-    #[test]
-    fn a_missing_entry_gives_no_edit() {
-        let manifest =
-            format!("{HEAD}dependencies = {{\n    other = {{ path = \"../other\" }}\n}}\n");
-        assert_eq!(with_acceptance(&manifest, "billing", &both()), None);
-        // A `billing` key that isn't directly in the block doesn't count.
-        let nested = format!("{HEAD}dependencies = {{\n    other = {{ billing = {{ }} }}\n}}\n");
-        assert_eq!(with_acceptance(&nested, "billing", &both()), None);
     }
 
     #[test]
