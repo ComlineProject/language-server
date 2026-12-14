@@ -57,6 +57,8 @@ pub const UNDECLARED_WIRE_ENTRY: &str = "comline-toml::undeclared-wire-entry";
 pub const UNMAPPED_WIRE_ENTRY: &str = "comline-toml::unmapped-wire-entry";
 /// A `generator` path that isn't a file.
 pub const GENERATOR_PATH: &str = "comline-toml::generator-path";
+/// A `package` that isn't a directory with a `config.idp`.
+pub const PACKAGE_PATH: &str = "comline-toml::package-path";
 
 /// The fix a diagnostic's `data` carries.
 pub const FIX_REPLACE: &str = "replace";
@@ -65,6 +67,22 @@ pub const FIX_DECLARE_LANGUAGE: &str = "declare-language";
 /// Whether `uri` names a `comline.toml`.
 pub fn is_comline_toml(uri: &Url) -> bool {
     uri.path().rsplit('/').next() == Some(config::FILE_NAME)
+}
+
+/// The package a `comline.toml` names (`package = "../api"`, or
+/// `package = { path = "../api" }`), as written: relative to the file's
+/// directory. `None` when it names none, and the package is the one in its
+/// own directory (docs#217).
+pub fn package_path(text: &str) -> Option<String> {
+    package_entry(&analyse(text)).and_then(|e| e.text.clone())
+}
+
+/// The entry holding the `package` path, in either form.
+fn package_entry(analysis: &Analysis) -> Option<&Entry> {
+    analysis
+        .entries
+        .iter()
+        .find(|e| (e.path == ["package"] || e.path == ["package", "path"]) && e.text.is_some())
 }
 
 /// The schema of `comline.toml`, derived from the CLI's own types.
@@ -891,6 +909,34 @@ pub fn diagnostics(text: &str, context: &Context) -> Vec<Diagnostic> {
 
 fn semantic(analysis: &mut Analysis, context: &Context, read: Option<&ComlineToml>) {
     let mut problems = Vec::new();
+
+    // `package`: a directory with a `config.idp`, from this file's. Only
+    // looked at; the rest of the file is checked against it.
+    if let (Some(entry), Some(dir)) = (package_entry(analysis), &context.base_dir) {
+        let written = entry.text.clone().unwrap_or_default();
+        let path = dir.join(&written);
+        let message = if !path.is_dir() {
+            Some(format!(
+                "`package = \"{written}\"` doesn't exist - it's relative to {}'s directory ({})",
+                config::FILE_NAME,
+                path.display()
+            ))
+        } else if !comline_core::package::config::is_package_path(&path) {
+            Some(format!(
+                "`package = \"{written}\"` has no config.idp, so it isn't a Comline package ({})",
+                path.display()
+            ))
+        } else {
+            None
+        };
+        if let Some(message) = message {
+            problems.push(Problem::error(
+                entry.value.unwrap_or(entry.key),
+                PACKAGE_PATH,
+                message,
+            ));
+        }
+    }
     let declared_names: Vec<&str> = context
         .languages
         .iter()
@@ -1554,6 +1600,45 @@ mod tests {
             "{found:?}"
         );
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn package_names_a_directory_with_a_config_idp() {
+        let dir = std::env::temp_dir().join(format!("comline-toml-pkg-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("client")).unwrap();
+        std::fs::create_dir_all(dir.join("api")).unwrap();
+        std::fs::write(dir.join("api/config.idp"), "").unwrap();
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
+        let mut context = rust_package();
+        context.base_dir = Some(dir.join("client"));
+
+        assert_eq!(codes("package = \"../api\"\n", &context), vec![]);
+        assert_eq!(codes("package = { path = \"../api\" }\n", &context), vec![]);
+        let found = codes("package = \"../missing\"\n", &context);
+        assert!(
+            found
+                .iter()
+                .any(|(c, m)| c == PACKAGE_PATH && m.contains("doesn't exist")),
+            "{found:?}"
+        );
+        let found = codes("package = { path = \"../empty\" }\n", &context);
+        assert!(
+            found
+                .iter()
+                .any(|(c, m)| c == PACKAGE_PATH && m.contains("has no config.idp")),
+            "{found:?}"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn package_path_reads_either_form() {
+        assert_eq!(package_path("package = \"../api\"\n").as_deref(), Some("../api"));
+        assert_eq!(
+            package_path("package = { path = \"../api\" }\n").as_deref(),
+            Some("../api")
+        );
+        assert_eq!(package_path("[generate]\nout = \"x\"\n"), None);
     }
 
     #[test]

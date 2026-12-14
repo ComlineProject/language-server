@@ -132,17 +132,33 @@ impl Backend {
         files
     }
 
-    /// What a `comline.toml` is checked against: the package in its
-    /// directory (its `config.idp`, schemas and dependencies), seen as one
-    /// of the package's schemas would see it.
+    /// What a `comline.toml` is checked against: the package it generates
+    /// (its `config.idp`, schemas and dependencies), seen as one of the
+    /// package's schemas would see it. That's the package its `package`
+    /// names, from the file's directory (docs#217), else the one in its own
+    /// directory. Its paths (`generator`) stay the file's own.
     fn comline_toml_context(&self, uri: &Url) -> comline_toml::Context {
         let Some(dir) = file_dir(uri)
         else {
             return comline_toml::Context::default();
         };
+        let named = self
+            .text_of(uri)
+            .and_then(|text| comline_toml::package_path(&text));
+        let package = match named {
+            Some(path) => {
+                let package = plain(&dir.join(path));
+                // Reported on the key; only the file's shape is checked.
+                if !comline_core::package::config::is_package_path(&package) {
+                    return comline_toml::Context::from_files::<SourceFile>(&[], Some(dir));
+                }
+                package
+            }
+            None => dir.clone(),
+        };
         // A stand-in for a file under the package's `src/`: never read, it
         // only places the view.
-        let probe = dir
+        let probe = package
             .join(comline_core::package::layout::SCHEMAS_DIR)
             .join(".comline.toml.ids");
         let view = match Url::from_file_path(&probe) {
@@ -156,7 +172,7 @@ impl Backend {
         // `package_view` finds the manifest from the schemas root; without a
         // `src/` on disk, read it from beside `comline.toml` instead.
         if crate::analysis::source::own_manifest(&view).is_none() {
-            if let Some(manifest) = manifest_in(&dir) {
+            if let Some(manifest) = manifest_in(&package) {
                 if let Some(text) = self.text_of(&manifest) {
                     view.push(SourceFile::local(manifest, text));
                 }
@@ -262,6 +278,22 @@ fn manifest_url(uri: &Url) -> Option<Url> {
 /// The `config.idp` in `dir`.
 fn manifest_in(dir: &std::path::Path) -> Option<Url> {
     Url::from_file_path(dir.join(dependencies::MANIFEST)).ok()
+}
+
+/// `path` with its `.` and `..` taken out as written, as generation reads a
+/// `comline.toml`'s `package`.
+fn plain(path: &std::path::Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                plain.pop();
+            }
+            other => plain.push(other),
+        }
+    }
+    plain
 }
 
 /// The directory of the file at `uri`.
