@@ -112,7 +112,7 @@ pub fn completion(text: &str, position: Position, context: &Context) -> Vec<Comp
     let trimmed = before.trim_start();
 
     if trimmed.starts_with('[') {
-        return ["generate", "generate.target", "generate.wire"]
+        return ["generate", "generate.target", "generate.wire", "generate.variants", "variants"]
             .iter()
             .map(|name| CompletionItem {
                 label: name.to_string(),
@@ -159,6 +159,27 @@ pub fn completion(text: &str, position: Position, context: &Context) -> Vec<Comp
                 .collect();
         }
         let quoted = rest.contains('"');
+        // A `[generate.variants]` choice: the dependency's variants.
+        if let [generate, variants, dependency] = path.as_slice() {
+            if generate == "generate" && variants == "variants" {
+                return context
+                    .variants_of(dependency)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|variant| CompletionItem {
+                        insert_text: Some(if quoted { variant.clone() } else { format!("\"{variant}\"") }),
+                        detail: Some(if variant == "default" {
+                            format!("{dependency}'s own comline.toml")
+                        } else {
+                            format!("declared in {dependency}'s comline.toml")
+                        }),
+                        label: variant,
+                        kind: Some(CompletionItemKind::ENUM_MEMBER),
+                        ..Default::default()
+                    })
+                    .collect();
+            }
+        }
         return toml::values_at(&path)
             .into_iter()
             .map(|v| CompletionItem {
@@ -177,6 +198,19 @@ pub fn completion(text: &str, position: Position, context: &Context) -> Vec<Comp
     // A key.
     if matches!(path.last().map(String::as_str), Some("wire")) {
         return wire_items(context, language.as_deref(), false);
+    }
+    if path == ["generate", "variants"] {
+        return context
+            .dependencies
+            .iter()
+            .map(|dependency| CompletionItem {
+                label: dependency.clone(),
+                kind: Some(CompletionItemKind::MODULE),
+                detail: Some("a dependency in config.idp".to_string()),
+                insert_text: Some(format!("{dependency} = ")),
+                ..Default::default()
+            })
+            .collect();
     }
     toml::keys_at(&path)
         .into_iter()
@@ -406,6 +440,7 @@ mod tests {
         Context {
             has_manifest: true,
             dependencies: vec![],
+            dependency_dirs: BTreeMap::new(),
             declared: vec![],
             languages: vec![DeclaredLanguage {
                 language: "rust".into(),
@@ -452,6 +487,28 @@ mod tests {
         assert!(labels(&items).contains(&"language") && labels(&items).contains(&"flatten"));
         let items = completion("", Position::new(0, 0), &context());
         assert_eq!(labels(&items), ["generate"]);
+    }
+
+    /// `[generate.variants]`: the package's dependencies as keys, and each
+    /// one's variants as its values.
+    #[test]
+    fn variant_choices_complete_from_the_dependencys_comline_toml() {
+        let dir = std::env::temp_dir().join(format!("comline-toml-variant-items-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("comline.toml"), "[variants]\nfast = \"comline.fast.toml\"\n").unwrap();
+        let mut context = context();
+        context.dependencies = vec!["shapes".into()];
+        context.dependency_dirs = BTreeMap::from([("shapes".to_string(), dir.clone())]);
+
+        let items = completion("[", Position::new(0, 1), &context);
+        assert!(labels(&items).contains(&"generate.variants") && labels(&items).contains(&"variants"));
+        let items = completion("[generate.variants]\n", Position::new(1, 0), &context);
+        assert_eq!(labels(&items), ["shapes"]);
+        assert_eq!(items[0].insert_text.as_deref(), Some("shapes = "));
+        let items = completion("[generate.variants]\nshapes = ", Position::new(1, 9), &context);
+        assert_eq!(labels(&items), ["default", "fast"]);
+        assert_eq!(items[1].insert_text.as_deref(), Some("\"fast\""));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
