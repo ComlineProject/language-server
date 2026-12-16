@@ -2,8 +2,8 @@
 //!
 //! Each dependency `config.idp` declares is located with core's own
 //! `DependencyConfig::package_dir`: a `Path` dependency's directory, or a
-//! `Git` pin's checkout in `.comline/deps-cache/` (there once `comline check`
-//! has fetched it). Its schemas are read from there and handed to the analysis
+//! `Git` pin's checkout in the shared cache (core#346; there once
+//! `comline package check` has fetched it). Its schemas are read from there and handed to the analysis
 //! under the dependency's name (`shared_types::models`), the way the build
 //! merges them. A dependency with nothing on disk yet (not fetched, a missing
 //! path, a registry source) has no files: imports of it aren't checked, and
@@ -222,7 +222,7 @@ fn collect(dir: &Path, found: &mut Vec<PathBuf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use comline_core::package::config::dependency::git_checkout_dir;
+    use comline_core::package::config::dependency::{git_checkout_dir, with_cache_root};
 
     const CONSUMER: &str = "congregation app\nspecification_version = 1\n\n\
         dependencies = {\n    \
@@ -234,14 +234,14 @@ mod tests {
         }\n";
 
     /// A consumer package next to a `shared` path dependency, with one git
-    /// pin already in the deps cache and one not.
+    /// pin already in the shared cache (`<root>/cache`) and one not.
     fn workspace(name: &str) -> PathBuf {
         let root =
             std::env::temp_dir().join(format!("comline-lsp-deps-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let consumer = root.join("app");
         let fetched = git_checkout_dir(
-            &consumer.join(".comline/deps-cache"),
+            &root.join("cache"),
             "https://example.test/fetched",
             "abc",
         );
@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn indexes_path_and_fetched_git_dependencies_only() {
         let root = workspace("index");
-        let indexed = index(&root.join("app"), CONSUMER);
+        let indexed = with_cache_root(&root.join("cache"), || index(&root.join("app"), CONSUMER));
 
         let files: Vec<(&str, usize)> = indexed
             .iter()
@@ -323,7 +323,8 @@ mod tests {
     #[test]
     fn manifest_diagnostics_name_each_entry_that_wont_resolve() {
         let root = workspace("manifest");
-        let found: Vec<(String, String)> = manifest_diagnostics(&root.join("app"), CONSUMER)
+        let found: Vec<(String, String)> =
+            with_cache_root(&root.join("cache"), || manifest_diagnostics(&root.join("app"), CONSUMER))
             .into_iter()
             .map(|d| {
                 let line = CONSUMER.lines().nth(d.range.start.line as usize).unwrap();
