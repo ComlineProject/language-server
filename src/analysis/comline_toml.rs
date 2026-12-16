@@ -59,9 +59,10 @@ pub const UNMAPPED_WIRE_ENTRY: &str = "comline-toml::unmapped-wire-entry";
 pub const GENERATOR_PATH: &str = "comline-toml::generator-path";
 /// A `package` that isn't a directory with a `config.idp`.
 pub const PACKAGE_PATH: &str = "comline-toml::package-path";
-/// A variant declared or chosen that isn't one: a `[variants]` file that's
-/// missing, or a `[generate.variants]` choice its dependency doesn't have.
-pub const VARIANT: &str = "comline-toml::variant";
+/// A `[generate.target.dependency.<name>]` that configures what isn't
+/// there: a dependency the package doesn't have, or a `config` file that's
+/// missing.
+pub const DEPENDENCY_CONFIG: &str = "comline-toml::dependency-config";
 
 /// The fix a diagnostic's `data` carries.
 pub const FIX_REPLACE: &str = "replace";
@@ -135,9 +136,6 @@ pub struct Context {
     /// The names the package gives its dependencies: those whose manifests
     /// are in view, sorted.
     pub dependencies: Vec<String>,
-    /// Each dependency's directory, where its manifest is on disk: what its
-    /// own comline.toml declares under `[variants]`. Empty in a browser.
-    pub dependency_dirs: BTreeMap<String, PathBuf>,
     /// `comline.toml`'s directory, for `generator` paths. `None`: unchecked.
     pub base_dir: Option<PathBuf>,
 }
@@ -165,10 +163,6 @@ impl Context {
                 if let Some(name) = file.dependency() {
                     if !context.dependencies.iter().any(|d| d == name) {
                         context.dependencies.push(name.to_string());
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if let Some(dir) = uri.to_file_path().ok().and_then(|p| p.parent().map(PathBuf::from)) {
-                        context.dependency_dirs.insert(name.to_string(), dir);
                     }
                 } else {
                     context.has_manifest = true;
@@ -262,23 +256,6 @@ impl Context {
         self.all_wire_entries()
             .into_iter()
             .find(|e| e.name == name || comline_codegen::wire::canonical(&e.name) == canonical)
-    }
-
-    /// The variants `dependency` can be linked as: `default`, then those its
-    /// comline.toml declares. `None` when its directory isn't known or its
-    /// comline.toml can't be read.
-    pub fn variants_of(&self, dependency: &str) -> Option<Vec<String>> {
-        let file = self.dependency_dirs.get(dependency)?.join(config::FILE_NAME);
-        let declared = if file.exists() {
-            ComlineToml::parse(&std::fs::read_to_string(file).ok()?).ok()?.variants
-        } else {
-            BTreeMap::new()
-        };
-        Some(
-            std::iter::once(config::DEFAULT_VARIANT.to_string())
-                .chain(declared.into_keys())
-                .collect(),
-        )
     }
 
     fn declares(&self, language: &str) -> Option<&DeclaredLanguage> {
@@ -964,7 +941,7 @@ fn semantic(analysis: &mut Analysis, context: &Context, read: Option<&ComlineTom
             ));
         }
     }
-    variant_problems(analysis, context, &mut problems);
+    dependency_config_problems(analysis, context, &mut problems);
 
     let declared_names: Vec<&str> = context
         .languages
@@ -1217,6 +1194,43 @@ fn semantic(analysis: &mut Analysis, context: &Context, read: Option<&ComlineTom
     analysis.problems.extend(problems);
 }
 
+/// `[generate.target.dependency.<name>]` that sets `config`: `<name>` a
+/// dependency of the package, and the file there, relative to this one.
+fn dependency_config_problems(analysis: &Analysis, context: &Context, problems: &mut Vec<Problem>) {
+    for entry in &analysis.entries {
+        let (Some(written), Some(span)) = (entry.text.as_deref(), entry.value) else {
+            continue;
+        };
+        let [generate, target, table, dependency, key] = entry.path.as_slice() else {
+            continue;
+        };
+        if generate != "generate" || target != "target" || table != "dependency" || key != "config" {
+            continue;
+        }
+        // At `config`: the table's name is in its header, which has no entry.
+        if context.has_manifest && !context.dependencies.contains(dependency) {
+            problems.push(Problem::error(
+                entry.key,
+                DEPENDENCY_CONFIG,
+                format!("`{dependency}` isn't a dependency of this package, so there's nothing to configure"),
+            ));
+            continue;
+        }
+        if let Some(dir) = &context.base_dir {
+            if !dir.join(written).is_file() {
+                problems.push(Problem::error(
+                    span,
+                    DEPENDENCY_CONFIG,
+                    format!(
+                        "`{written}` doesn't exist - a configuration file is relative to {}'s directory",
+                        config::FILE_NAME
+                    ),
+                ));
+            }
+        }
+    }
+}
+
 /// What `comline generation` says before it generates each of `targets`
 /// ((language, block), as it would build them) that depends on the target,
 /// from `comline_codegen::checks::generation` over the package's schemas:
@@ -1232,77 +1246,6 @@ fn semantic(analysis: &mut Analysis, context: &Context, read: Option<&ComlineTom
 /// ignores at each use in the schemas, and the package's connection at the
 /// protocol that breaks it, so neither is taken from here. A key several
 /// targets share (`[generate] async`) is shown once.
-/// `[variants]`: each a file beside this one. `[generate.variants]`: each a
-/// dependency of the package, chosen as a variant it declares or a file.
-fn variant_problems(analysis: &Analysis, context: &Context, problems: &mut Vec<Problem>) {
-    for entry in &analysis.entries {
-        let (Some(written), Some(span)) = (entry.text.as_deref(), entry.value) else {
-            continue;
-        };
-        match entry.path.as_slice() {
-            [variants, name] if variants == "variants" => {
-                if let Some(dir) = &context.base_dir {
-                    if !dir.join(written).is_file() {
-                        problems.push(Problem::error(
-                            span,
-                            VARIANT,
-                            format!(
-                                "variant `{name}`'s `{written}` doesn't exist - it's relative to {}'s directory",
-                                config::FILE_NAME
-                            ),
-                        ));
-                    }
-                }
-            }
-            [generate, variants, dependency] if generate == "generate" && variants == "variants" => {
-                if context.has_manifest && !context.dependencies.contains(dependency) {
-                    let names: Vec<&str> = context.dependencies.iter().map(String::as_str).collect();
-                    problems.push(Problem {
-                        data: Some(json!({ "fix": FIX_REPLACE, "candidates": closest(dependency, &names) })),
-                        ..Problem::error(
-                            entry.key,
-                            VARIANT,
-                            format!("`{dependency}` isn't a dependency of this package, so it has no variant to choose"),
-                        )
-                    });
-                    continue;
-                }
-                if config::names_a_file(written) {
-                    if let Some(dir) = &context.base_dir {
-                        if !dir.join(written).is_file() {
-                            problems.push(Problem::error(
-                                span,
-                                VARIANT,
-                                format!(
-                                    "`{written}` doesn't exist - a configuration file is relative to {}'s directory",
-                                    config::FILE_NAME
-                                ),
-                            ));
-                        }
-                    }
-                } else if let Some(variants) = context.variants_of(dependency) {
-                    if !variants.iter().any(|v| v == written) {
-                        let names: Vec<&str> = variants.iter().map(String::as_str).collect();
-                        problems.push(Problem {
-                            data: Some(json!({ "fix": FIX_REPLACE, "candidates": quoted_closest(written, &names) })),
-                            ..Problem::error(
-                                span,
-                                VARIANT,
-                                format!(
-                                    "`{dependency}` has no variant `{written}`: its variants are {}, or name a \
-                                     configuration file of it, `\"<path>.toml\"`",
-                                    names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")
-                                ),
-                            )
-                        });
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 fn generation_problems(
     analysis: &Analysis,
     context: &Context,
@@ -1433,7 +1376,6 @@ mod tests {
         Context {
             has_manifest: true,
             dependencies: vec![],
-            dependency_dirs: BTreeMap::new(),
             declared: vec![],
             languages: vec![DeclaredLanguage {
                 language: "rust".into(),
@@ -1732,50 +1674,42 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
-    /// `[variants]` names files beside it; `[generate.variants]` chooses, for
-    /// a dependency, a variant its comline.toml declares or a file.
+    /// `[generate.target.dependency.<name>] config` names a file, relative
+    /// to comline.toml, configuring a dependency of the package. A package's
+    /// own `[variants]`, and `[generate.variants]`, aren't keys anymore.
     #[test]
-    fn variants_are_files_and_choices_are_a_dependencys_variants() {
-        let dir = std::env::temp_dir().join(format!("comline-toml-variants-{}", std::process::id()));
+    fn a_dependency_config_is_a_file_for_a_dependency() {
+        let dir = std::env::temp_dir().join(format!("comline-toml-dependency-config-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("app")).unwrap();
-        std::fs::create_dir_all(dir.join("shapes")).unwrap();
-        std::fs::write(dir.join("app/comline.fast.toml"), "").unwrap();
-        std::fs::write(dir.join("shapes/comline.toml"), "[variants]\nfast = \"comline.fast.toml\"\n").unwrap();
+        std::fs::write(dir.join("app/shapes-fast.toml"), "").unwrap();
         let mut context = rust_package();
         context.base_dir = Some(dir.join("app"));
         context.dependencies = vec!["shapes".into()];
-        context.dependency_dirs = BTreeMap::from([("shapes".to_string(), dir.join("shapes"))]);
-        let variant = |text: &str| -> Vec<String> {
-            codes(text, &context)
+        let configuring = |dependency: &str, file: &str| -> Vec<String> {
+            let text = format!(
+                "[[generate.target]]\nlanguage = \"rust\"\ndependencies = \"link\"\n\n\
+                 [generate.target.dependency.{dependency}]\nconfig = \"{file}\"\n"
+            );
+            codes(&text, &context)
                 .into_iter()
-                .filter(|(c, _)| c == VARIANT)
+                .filter(|(c, _)| c == DEPENDENCY_CONFIG)
                 .map(|(_, m)| m)
                 .collect()
         };
 
-        assert_eq!(context.variants_of("shapes"), Some(vec!["default".into(), "fast".into()]));
-        assert_eq!(variant("[variants]\nfast = \"comline.fast.toml\"\n"), Vec::<String>::new());
+        assert_eq!(configuring("shapes", "shapes-fast.toml"), Vec::<String>::new());
         assert_eq!(
-            variant("[variants]\nslow = \"comline.slow.toml\"\n"),
-            vec!["variant `slow`'s `comline.slow.toml` doesn't exist - it's relative to comline.toml's directory"]
-        );
-        for chosen in ["default", "fast", "comline.fast.toml"] {
-            assert_eq!(variant(&format!("[generate.variants]\nshapes = \"{chosen}\"\n")), Vec::<String>::new());
-        }
-        assert_eq!(
-            variant("[generate.variants]\nshapes = \"fsat\"\n"),
-            vec!["`shapes` has no variant `fsat`: its variants are `default`, `fast`, or name a configuration \
-                  file of it, `\"<path>.toml\"`"]
-        );
-        assert_eq!(
-            variant("[generate.variants]\nshapes = \"../elsewhere/comline.toml\"\n"),
+            configuring("shapes", "../elsewhere/comline.toml"),
             vec!["`../elsewhere/comline.toml` doesn't exist - a configuration file is relative to comline.toml's \
                   directory"]
         );
         assert_eq!(
-            variant("[generate.variants]\nshape = \"fast\"\n"),
-            vec!["`shape` isn't a dependency of this package, so it has no variant to choose"]
+            configuring("shape", "shapes-fast.toml"),
+            vec!["`shape` isn't a dependency of this package, so there's nothing to configure"]
         );
+
+        let removed = codes("[variants]\nfast = \"comline.fast.toml\"\n\n[generate.variants]\nshapes = \"fast\"\n", &context);
+        assert!(removed.iter().filter(|(c, _)| c == UNKNOWN_KEY).count() >= 2, "{removed:?}");
         std::fs::remove_dir_all(dir).ok();
     }
 
