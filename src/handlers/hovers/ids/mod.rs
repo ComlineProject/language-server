@@ -37,15 +37,8 @@ use lsp_types::{Hover, HoverContents, MarkedString, Position, Url};
 /// Get hover information at a position, also searching `other_files` (every
 /// other file in the project, as `(uri, source)` pairs) for a struct/enum/
 /// protocol/const the hovered word might name if it isn't declared in this
-/// file. Two-tier lookup: first, the active file's own `use`
-/// declarations are resolved and checked for one that actually brings the
-/// word into scope from a specific sibling (`crate::analysis::imports`) —
-/// the correct, `use`-scoped answer. Failing that, a flat, project-wide,
-/// first-match scan across every other file still runs as a fallback ("no
-/// `use` resolves this" can mean not-imported, a sibling that doesn't parse
-/// mid-edit, or a `use` being typed just as often as a real miss), with one
-/// appended note when the fallback match is in a
-/// sibling no `use` here actually reaches.
+/// file: what the word names is what go-to-definition finds
+/// ([`Project::target_at_cursor`]).
 pub fn get_hover_info_with_project<S: ProjectSource>(
     source: &str,
     uri: &Url,

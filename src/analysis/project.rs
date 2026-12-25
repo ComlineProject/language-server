@@ -12,13 +12,15 @@ use comline_core::schema::idl::module_docs::module_docs;
 use comline_core::schema::ir::compiler::references::{locate, names_written, Role, Scope};
 use lsp_types::{Location, SymbolKind, Url};
 
-use crate::analysis::imports::{self, ProjectFile, ResolvedUse};
-use crate::analysis::modules;
+use crate::analysis::import_check;
+use crate::analysis::imports::{self, ResolvedUse};
 use crate::analysis::names::Names;
 use crate::analysis::parse_cache;
 use crate::analysis::source::{self, DeclaredDependency, ProjectSource};
 use crate::analysis::symbols::{self, Namespace, Symbol, SymbolTable};
-use crate::util::{byte_range_to_lsp_range, clamped, code_only, follows_keyword, word_occurrences};
+use crate::util::{
+    byte_range_to_lsp_range, clamped, code_only, follows_keyword, path_at, word_occurrences,
+};
 
 /// One parsed project file.
 pub struct ProjectDoc<'a> {
@@ -35,9 +37,7 @@ pub struct ProjectDoc<'a> {
     pub docs: Option<String>,
 }
 
-/// Every schema that parses, in the order given. The order matters only for
-/// the flat fallback in [`Project::resolve`]: from a given file, the first
-/// *other* file (in this order) declaring the name wins.
+/// Every schema that parses, in the order given.
 pub struct Project<'a> {
     pub docs: Vec<ProjectDoc<'a>>,
     /// The namespaces of schemas that were given but don't parse (mid-edit):
@@ -378,49 +378,40 @@ impl<'a> Project<'a> {
                     let symbol = self.docs[index].symbols.index_in(&name, namespace)?;
                     Some(Target { doc: index, symbol })
                 }
-                // A `use` that doesn't resolve to a schema: by the older rule,
-                // where it stood for its own name.
-                None if !written.contains("::") => self.resolve_wide(doc, written, namespace),
-                None => None,
+                // The `use` that brings it in is an error (a bare path to one
+                // of the package's own schemas): what it would import.
+                None => self.docs[doc].imports.iter().find_map(|use_decl| {
+                    let item = match &use_decl.alias {
+                        Some(alias) if alias != written => return None,
+                        Some(_) => use_decl.resolved.absolute_namespace.last()?,
+                        None => written,
+                    };
+                    self.imported(use_decl, item)
+                }),
             },
             Err(_) => None,
         }
     }
 
-    /// What `name`, written in `docs[doc]`, refers to by the older, wider rule:
-    /// a declaration in that same file, or a sibling that one of that file's
-    /// own `use`s brings `name` into scope from
-    /// (`imports::resolve_symbol`), where a whole-namespace `use` brings in
-    /// every name the schema has. Still how a validator, a constant or an error
-    /// a `use` brings in is read, as core reads them.
-    pub(crate) fn resolve_wide(
-        &self,
-        doc: usize,
-        name: &str,
-        namespace: Namespace,
-    ) -> Option<Target> {
-        let here = &self.docs[doc];
-
-        if let Some(symbol) = here.symbols.index_in(name, namespace) {
-            return Some(Target { doc, symbol });
-        }
-
-        // A settings preset is only ever named by an `@settings = Name` in
-        // the same schema - there is no `use` that brings one into scope -
-        // so the cross-file steps below are the declaration namespace's.
-        if namespace != Namespace::Declaration {
+    /// The declaration `use_decl` imports as `item`: the one its path ends at,
+    /// or one it lists (`*` lists them all).
+    fn imported(&self, use_decl: &ResolvedUse, item: &str) -> Option<Target> {
+        let import_check::Target::Found(doc, rest) = import_check::target_of(self, None, use_decl)
+        else {
+            return None;
+        };
+        let listed = &use_decl.resolved.symbols;
+        let imports_it = match listed.is_empty() {
+            true => rest == [item],
+            false => rest.is_empty() && listed.iter().any(|name| name == item || name == "*"),
+        };
+        if !imports_it {
             return None;
         }
-
-        let indices: Vec<usize> = self.others(doc).map(|(i, _)| i).collect();
-        let files: Vec<ProjectFile> = self.others(doc).map(|(_, d)| d.as_file()).collect();
-
-        let found = imports::resolve_symbol(name, &here.imports, &files)?;
-        let index = indices[files.iter().position(|f| std::ptr::eq(f, found.file))?];
-        let symbol = self.docs[index]
+        let symbol = self.docs[doc]
             .symbols
-            .index_in(&found.real_name, namespace)?;
-        Some(Target { doc: index, symbol })
+            .index_in(item, Namespace::Declaration)?;
+        Some(Target { doc, symbol })
     }
 
     /// The declaration a cursor sits directly on - its own name, in
@@ -446,29 +437,22 @@ impl<'a> Project<'a> {
         if let Some(target) = self.target_at(doc, offset) {
             return Some(target);
         }
-        let (start, end) = crate::util::word_range_at(source, offset)?;
+        // The name is the whole path the cursor ends (`types::User`,
+        // `b::Invoice`, `package::types::User`); its other segments name a
+        // namespace, not a declaration.
+        let path = path_at(source, offset).filter(|path| !path.continues)?;
+        // In a `use` it is what that one imports, also where this file has
+        // something else by the name. After its `as` is the name it gets here.
+        let in_use = self.docs[doc]
+            .imports
+            .iter()
+            .find(|use_decl| use_decl.span.0 <= offset && offset <= use_decl.span.1)
+            .filter(|_| !follows_keyword(&source[..path.range.0], "as"));
+        if let Some(use_decl) = in_use {
+            return self.imported(use_decl, path.segments.last()?);
+        }
         let namespace = symbols::namespace_at(source, offset);
-        // In a type position the name is the whole path the cursor ends
-        // (`types::User`, `b::Invoice`, `package::types::User`); its other
-        // segments name a namespace, not a declaration. A `use`'s path is
-        // read as it always was, by the name under the cursor.
-        let written = match crate::util::path_at(source, offset) {
-            Some(path) if !modules::in_use_statement(source, offset) => {
-                if path.continues {
-                    return None;
-                }
-                path.segments.join("::")
-            }
-            // In a `use`, the name written is the item it imports, whatever it
-            // is bound as here (`Message` in `use a::Message as Msg`).
-            _ => {
-                let word = &source[start..end];
-                return self
-                    .resolve(doc, word, namespace)
-                    .or_else(|| self.resolve_wide(doc, word, namespace));
-            }
-        };
-        self.resolve(doc, &written, namespace)
+        self.resolve(doc, &path.segments.join("::"), namespace)
     }
 
     /// The symbol `target` names.
@@ -510,7 +494,8 @@ impl<'a> Project<'a> {
             let scope = names.scope(index);
             let resolve = |name: &str| self.resolve_in(&scope, index, name, Namespace::Declaration);
             let written = names_written(&doc.document.0);
-            let spans = locate(Some(&code_only(doc.source)), &written);
+            let code = code_only(doc.source);
+            let spans = locate(Some(&code), &written);
 
             for (i, (written_here, (span, exact))) in written.iter().zip(spans).enumerate() {
                 // In scope only: a file naming `User` without importing it
@@ -536,38 +521,21 @@ impl<'a> Project<'a> {
                 found.push(self.reference(doc, offset, name, name == target_name));
             }
 
-            if index != target.doc {
-                found.extend(self.use_line_references(index, target));
+            // Its own name in each `use` that imports it (`use types::User`,
+            // `use types::{User, Post}`, the `User` in `use types::User as U`).
+            for use_decl in &doc.imports {
+                if self.imported(use_decl, target_name).as_ref() != Some(target) {
+                    continue;
+                }
+                for offset in occurrences_in(&code, use_decl.span, target_name) {
+                    if !follows_keyword(&code[..offset], "as") {
+                        found.push(self.reference(doc, offset, target_name, true));
+                    }
+                }
             }
         }
 
         found
-    }
-
-    /// The target's own name written in a `use` line of `docs[doc]` that
-    /// actually imports it from the target's file (`use types::User`,
-    /// `use types::{User, Post}`, the `User` in `use types::User as U`).
-    fn use_line_references(&self, doc: usize, target: &Target) -> Vec<Reference> {
-        let here = &self.docs[doc];
-        let siblings: Vec<ProjectFile> = self.others(doc).map(|(_, d)| d.as_file()).collect();
-        let target_uri = self.docs[target.doc].uri;
-        let Some(target_name) = self.symbol(target).map(|s| s.name.clone()) else {
-            return Vec::new();
-        };
-
-        here.imports
-            .iter()
-            .filter(|u| {
-                imports::resolve_symbol(&target_name, std::slice::from_ref(*u), &siblings)
-                    .is_some_and(|r| r.file.uri == target_uri && r.real_name == target_name)
-            })
-            .flat_map(|u| {
-                occurrences_in(here.source, u.span, &target_name)
-                    .into_iter()
-                    .filter(move |&offset| !follows_keyword(&here.source[u.span.0..offset], "as"))
-            })
-            .map(|offset| self.reference(here, offset, &target_name, true))
-            .collect()
     }
 
     fn reference(
@@ -584,10 +552,6 @@ impl<'a> Project<'a> {
             },
             spelled_as_target,
         }
-    }
-
-    fn others(&self, doc: usize) -> impl Iterator<Item = (usize, &ProjectDoc<'a>)> {
-        self.docs.iter().enumerate().filter(move |(i, _)| *i != doc)
     }
 }
 
@@ -646,13 +610,6 @@ impl<'a> ProjectDoc<'a> {
             namespace,
             dependency,
             docs,
-        }
-    }
-
-    fn as_file(&self) -> ProjectFile<'a> {
-        ProjectFile {
-            uri: self.uri,
-            namespace: self.namespace.clone(),
         }
     }
 }
@@ -1007,6 +964,54 @@ mod tests {
         assert_eq!(project.resolve(1, "types::User", Namespace::Declaration), None);
         assert_eq!(project.resolve(1, "User::User", Namespace::Declaration), None);
         assert!(project.resolve(1, "t::User", Namespace::Declaration).is_some());
+    }
+
+    #[test]
+    fn a_cursor_in_a_use_finds_what_that_use_imports() {
+        const TYPES: &str = "struct User {\n    id: u64\n}\n\nstruct Post {\n    id: u64\n}\n";
+        // What the last `word` of `uses` is, in a file with a `User` of its own.
+        let found = |uses: &str, word: &str| {
+            let chat = format!("{uses}\n\nstruct User {{\n    id: u64\n}}\n");
+            let files = files(&[
+                ("file:///pkg/src/chat.ids", &chat),
+                ("file:///pkg/src/a.ids", TYPES),
+                ("file:///pkg/src/b.ids", TYPES),
+                ("file:///pkg/src/User.ids", TYPES),
+            ]);
+            let project = Project::new(&files);
+            let target = project.target_at_cursor(0, &chat, uses.rfind(word).unwrap())?;
+            let schema = project.docs[target.doc].namespace.join("::");
+            Some(format!("{schema}::{}", project.symbol(&target)?.name))
+        };
+        for (uses, word, want) in [
+            ("use package::b::User as Other", "User", Some("b::User")),
+            ("use package::b::User as Other", "Other", Some("b::User")),
+            ("use parent::b::User as Other", "User", Some("b::User")),
+            ("use package::b::{Post, User}", "User", Some("b::User")),
+            (
+                "use package::a::Post\nuse package::b::{ // User\n    Post,\n    User\n}",
+                "User",
+                Some("b::User"),
+            ),
+            (
+                "use package::User::User as Other",
+                "User",
+                Some("User::User"),
+            ),
+            // An error with a fix, but what it means is plain.
+            ("use b::User as Other", "User", Some("b::User")),
+            ("use b::User as Other", "Other", Some("b::User")),
+            (
+                "use package::chat::User as Other",
+                "User",
+                Some("chat::User"),
+            ),
+            // A schema isn't a declaration.
+            ("use package::User as Other", "User", None),
+            ("use package::b::Nope", "Nope", None),
+        ] {
+            assert_eq!(found(uses, word).as_deref(), want, "`{word}` in `{uses}`");
+        }
     }
 
     #[test]

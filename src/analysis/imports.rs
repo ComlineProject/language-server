@@ -1,6 +1,5 @@
-//! Real `use`-scoped cross-file symbol resolution, built on top of core's
-//! [`ImportResolver::resolve_namespace`] and [`use_brings_into_scope`] - the
-//! language server never re-derives either rule by hand.
+//! The `use`s of a schema: which there are, the path each has from the root of
+//! the project (core's [`resolve_path`]), and the edit that adds one.
 //!
 //! wasm32-safety note: [`namespace_of`] reads [`Url::path`], never
 //! [`Url::to_file_path`] - the latter is gated to unix/windows/redox/wasi by
@@ -18,16 +17,6 @@ use lsp_types::{Range, TextEdit, Url};
 
 use crate::analysis::modules::in_use_statement;
 use crate::util::{code_only, in_comment_or_string, matching_brace, offset_to_position};
-
-/// One project file the language server knows about - just enough to
-/// resolve a `use` against it. `namespace` is the file's path under its
-/// nearest `src/` ancestor, extension dropped (see [`namespace_of`]) - the
-/// same derivation core uses on disk, so it agrees with a schema's real
-/// namespace by construction.
-pub struct ProjectFile<'a> {
-    pub uri: &'a Url,
-    pub namespace: Vec<String>,
-}
 
 /// Derive a namespace from a file's URI: `layout::schemas_root_for` finds
 /// the nearest `src/` ancestor, then `layout::namespace_for_schema_path`
@@ -67,7 +56,7 @@ pub struct ResolvedUse {
 /// here, not a shortcut: the package's own schemas go by their path under
 /// `src/`, without its name, and a dependency's by that path under the name
 /// `config.idp` declares it by. Those are the namespaces the project's files
-/// have, so a `use` of either matches one in [`resolve_symbol`].
+/// have.
 ///
 /// Side effect: `use package::types::User` and `use types::User` become
 /// indistinguishable here. The second is an error, which is `import_check`'s to
@@ -85,82 +74,6 @@ pub fn resolved_imports(document: &Document, current_namespace: &[String]) -> Ve
             _ => None,
         })
         .collect()
-}
-
-/// Resolve `name` against `imports` (the active file's own `use` declarations)
-/// to the one sibling whose namespace a `use` actually brings `name` into
-/// scope from. `None` means no `use` here resolves `name` - not necessarily
-/// that `name` doesn't exist anywhere (the caller decides what, if anything,
-/// to fall back to).
-///
-/// Longest-prefix match against each `use`'s resolved namespace, mirroring
-/// core's own `find_schema_by_import_namespace_parts`: for `use
-/// pkg::types::User`, this tries matching a sibling literally named
-/// `pkg::types::User` first, then `pkg::types` (leaving `User` as the
-/// remaining symbol - the common case), then `pkg`, in that order, so a
-/// deeper sibling always wins over a shallower one with the same prefix.
-pub fn resolve_symbol<'a>(
-    name: &str,
-    imports: &[ResolvedUse],
-    siblings: &'a [ProjectFile<'a>],
-) -> Option<ResolvedSymbol<'a>> {
-    for use_decl in imports {
-        let ns = &use_decl.resolved.absolute_namespace;
-        let alias = use_decl.alias.as_deref();
-
-        for split_at in (1..=ns.len()).rev() {
-            let candidate_namespace = &ns[..split_at];
-            let remaining = &ns[split_at..];
-
-            let Some(sibling) = siblings.iter().find(|s| s.namespace == candidate_namespace) else {
-                continue;
-            };
-
-            if use_brings_into_scope(&use_decl.resolved, remaining, alias, name) {
-                // `remaining` is the symbol's real name inside `sibling` -
-                // not necessarily `name` itself, when resolved through an
-                // `as` alias (`use types::Message as Msg` + looking up
-                // "Msg" must still find "Message" in `sibling`'s own
-                // symbol table, which never heard of "Msg"). Empty
-                // `remaining` means a whole-namespace/glob/multi import,
-                // where the symbol genuinely is named `name` in `sibling`.
-                let real_name = if remaining.is_empty() {
-                    name.to_string()
-                } else {
-                    remaining.join("::")
-                };
-                return Some(ResolvedSymbol {
-                    file: sibling,
-                    real_name,
-                });
-            }
-        }
-    }
-
-    None
-}
-
-/// Whether a `use` brings `name` into scope, by the older, wider reading, where
-/// a whole-namespace `use` brings in every name the schema has.
-fn use_brings_into_scope(
-    resolved: &ResolvedImport,
-    remaining: &[String],
-    alias: Option<&str>,
-    name: &str,
-) -> bool {
-    match resolved.symbols.as_slice() {
-        [] => remaining.is_empty() || remaining.join("::") == name || alias == Some(name),
-        [only] if only == "*" => true,
-        symbols => symbols.iter().any(|symbol| symbol == name),
-    }
-}
-
-/// What [`resolve_symbol`] found: which sibling, and the symbol's real
-/// name there (see `real_name`'s doc on why that can differ from the name
-/// `resolve_symbol` was called with).
-pub struct ResolvedSymbol<'a> {
-    pub file: &'a ProjectFile<'a>,
-    pub real_name: String,
 }
 
 /// Every `use` statement in `code` (a file's [`code_only`]), as a byte range:
@@ -212,18 +125,6 @@ mod tests {
     use super::*;
     use crate::test_support::apply_edit;
 
-    fn file(namespace: &[&str]) -> ProjectFile<'static> {
-        static URI: std::sync::OnceLock<Url> = std::sync::OnceLock::new();
-        ProjectFile {
-            uri: URI.get_or_init(|| Url::parse("file:///t.ids").unwrap()),
-            namespace: namespace.iter().map(|s| s.to_string()).collect(),
-        }
-    }
-
-    fn parse_use(source: &str) -> comline_core::schema::idl::grammar::Document {
-        comline_core::schema::idl::grammar::parse(source).expect("should parse")
-    }
-
     #[test]
     fn namespace_of_a_nested_schema_path() {
         let uri = Url::parse("file:///pkg/src/chat/admin.ids").unwrap();
@@ -237,135 +138,6 @@ mod tests {
     fn namespace_of_a_rootless_file_falls_back_to_its_stem() {
         let uri = Url::parse("file:///tmp/scratch.ids").unwrap();
         assert_eq!(namespace_of(&uri), vec!["scratch".to_string()]);
-    }
-
-    #[test]
-    fn use_with_remaining_symbol_resolves_to_the_namespace_sibling() {
-        let doc = parse_use("use package::types::User");
-        let imports = resolved_imports(&doc, &["app".to_string()]);
-        let siblings = vec![file(&["types"])];
-
-        let found = resolve_symbol("User", &imports, &siblings).expect("should resolve");
-        assert_eq!(found.file.namespace, vec!["types".to_string()]);
-        assert_eq!(found.real_name, "User");
-    }
-
-    #[test]
-    fn use_of_the_whole_namespace_resolves_any_name_it_declares() {
-        let doc = parse_use("use package::types");
-        let imports = resolved_imports(&doc, &["app".to_string()]);
-        let siblings = vec![file(&["types"])];
-
-        assert!(resolve_symbol("AnyName", &imports, &siblings).is_some());
-    }
-
-    #[test]
-    fn use_glob_resolves_any_name() {
-        let doc = parse_use("use package::types::*");
-        let imports = resolved_imports(&doc, &["app".to_string()]);
-        let siblings = vec![file(&["types"])];
-
-        assert!(resolve_symbol("AnyName", &imports, &siblings).is_some());
-    }
-
-    #[test]
-    fn use_multi_only_resolves_listed_names() {
-        let doc = parse_use("use package::types::{User, Post}");
-        let imports = resolved_imports(&doc, &["app".to_string()]);
-        let siblings = vec![file(&["types"])];
-
-        assert!(resolve_symbol("User", &imports, &siblings).is_some());
-        assert!(resolve_symbol("Comment", &imports, &siblings).is_none());
-    }
-
-    /// `parent::*` / `parent::{..}` parse (core#65) and resolve against the
-    /// namespace one level up, like the longer relative forms.
-    #[test]
-    fn a_bare_prefix_before_a_glob_or_list_resolves_against_that_namespace() {
-        let current = ["chat".to_string(), "admin".to_string()];
-        let siblings = vec![file(&["chat"])];
-
-        let glob = resolved_imports(&parse_use("use parent::*"), &current);
-        assert_eq!(
-            glob[0].resolved.absolute_namespace,
-            vec!["chat".to_string()]
-        );
-        assert!(resolve_symbol("AnyName", &glob, &siblings).is_some());
-
-        let list = resolved_imports(&parse_use("use parent::{User, Post}"), &current);
-        assert!(resolve_symbol("User", &list, &siblings).is_some());
-        assert!(resolve_symbol("Comment", &list, &siblings).is_none());
-    }
-
-    #[test]
-    fn use_as_alias_resolves_under_both_the_alias_and_the_real_name() {
-        // Matches `use_brings_into_scope`'s existing, already-shipped rule
-        // (`symbol == name || alias == Some(name)`) - aliasing adds a
-        // binding, it doesn't hide the original name.
-        let doc = parse_use("use package::types::User as Account");
-        let imports = resolved_imports(&doc, &["app".to_string()]);
-        let siblings = vec![file(&["types"])];
-
-        assert!(resolve_symbol("Account", &imports, &siblings).is_some());
-        assert!(resolve_symbol("User", &imports, &siblings).is_some());
-    }
-
-    #[test]
-    fn resolving_through_an_alias_reports_the_real_name_not_the_alias() {
-        // `types.ids`'s own symbol table never heard of "Account" - a
-        // caller that looked it up there by the alias instead of
-        // `real_name` would get nothing.
-        let doc = parse_use("use package::types::Message as Msg");
-        let imports = resolved_imports(&doc, &["app".to_string()]);
-        let siblings = vec![file(&["types"])];
-
-        let found = resolve_symbol("Msg", &imports, &siblings).expect("should resolve");
-        assert_eq!(found.real_name, "Message");
-    }
-
-    #[test]
-    fn two_siblings_both_declaring_the_same_name_use_picks_the_imported_one() {
-        // The actual regression this module exists to fix: a flat scan
-        // can't tell these apart and would just return whichever sibling
-        // happened to come first.
-        let doc = parse_use("use package::b::Message");
-        let imports = resolved_imports(&doc, &["app".to_string()]);
-        let siblings = vec![file(&["a"]), file(&["b"])];
-
-        let found = resolve_symbol("Message", &imports, &siblings).expect("should resolve");
-        assert_eq!(found.file.namespace, vec!["b".to_string()]);
-    }
-
-    #[test]
-    fn self_parent_package_resolve_through_the_resolver_side_fix() {
-        // `self`/`parent`/`package` parse as `UsePath::Absolute`, not
-        // `UsePath::Relative` (see core's `try_resolve_relative_prefix`
-        // doc) - `resolve_namespace` already compensates, so this needs
-        // no special handling here at all.
-        let doc = parse_use("use self::Sibling");
-        let imports = resolved_imports(&doc, &["app".to_string()]);
-        let siblings = vec![file(&["app"])];
-
-        let found = resolve_symbol("Sibling", &imports, &siblings).expect("should resolve");
-        assert_eq!(found.file.namespace, vec!["app".to_string()]);
-    }
-
-    #[test]
-    fn std_import_resolves_to_no_sibling_without_panicking() {
-        let doc = parse_use("use std::collections::HashMap");
-        let imports = resolved_imports(&doc, &["app".to_string()]);
-        let siblings = vec![file(&["app"])];
-
-        assert!(resolve_symbol("HashMap", &imports, &siblings).is_none());
-    }
-
-    #[test]
-    fn no_use_at_all_resolves_nothing() {
-        let doc = parse_use("struct S { f: string }");
-        let imports = resolved_imports(&doc, &["app".to_string()]);
-        let siblings = vec![file(&["types"])];
-
-        assert!(resolve_symbol("User", &imports, &siblings).is_none());
     }
 
     #[test]
