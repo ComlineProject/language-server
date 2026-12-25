@@ -27,47 +27,43 @@ pub fn comline_diagnostic(
     }
 }
 
-/// Convert LSP Position to byte offset in text
+/// The byte `position` is at in `text`. A character past the end of its line
+/// is the end of that line; a line `text` doesn't have is nowhere.
 pub fn position_to_offset(text: &str, position: Position) -> Option<usize> {
-    let mut offset = 0;
-    for (line_idx, line) in text.lines().enumerate() {
-        if line_idx == position.line as usize {
-            let char_offset = position.character as usize;
-            // Make sure we don't go past the line length
-            let line_len = line.chars().count();
-            if char_offset <= line_len {
-                // Count bytes up to the character position
-                let byte_offset = line
-                    .chars()
-                    .take(char_offset)
-                    .map(|c| c.len_utf8())
-                    .sum::<usize>();
-                return Some(offset + byte_offset);
-            }
-            return None;
+    let start = match position.line {
+        0 => 0,
+        line => text.match_indices('\n').nth(line as usize - 1)?.0 + 1,
+    };
+    // Without its `\n` or `\r\n`. After the last one there is a line too, an
+    // empty one.
+    let line = text[start..].lines().next().unwrap_or_default();
+
+    let mut units = 0;
+    for (i, c) in line.char_indices() {
+        if units >= position.character {
+            return Some(start + i);
         }
-        offset += line.len() + 1; // +1 for newline
+        units += c.len_utf16() as u32;
     }
-    None
+    Some(start + line.len())
 }
 
-/// Convert byte offset to LSP Position
+/// The position of byte `offset` in `text`, the end of `text` for one past it.
 pub fn offset_to_position(text: &str, offset: usize) -> Position {
-    let mut current_offset = 0;
-    for (line_idx, line) in text.lines().enumerate() {
-        let line_len = line.len();
-        if current_offset + line_len >= offset {
-            let char_offset = line[..(offset - current_offset).min(line_len)]
-                .chars()
-                .count();
-            return Position::new(line_idx as u32, char_offset as u32);
-        }
-        current_offset += line_len + 1; // +1 for newline
+    let (before, after) = text.split_at(text.floor_char_boundary(offset));
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let mut column = &before[line_start..];
+    // Inside a `\r\n` is still the end of the line.
+    if after.starts_with('\n') {
+        column = column.strip_suffix('\r').unwrap_or(column);
     }
-    // If we reach here, return the end of the document
-    let line_count = text.lines().count();
-    let last_line_len = text.lines().last().map_or(0, |l| l.chars().count());
-    Position::new(line_count.saturating_sub(1) as u32, last_line_len as u32)
+    Position::new(before.matches('\n').count() as u32, utf16_len(column))
+}
+
+/// How long `text` is as the protocol counts characters: in UTF-16 units, so
+/// an emoji is two.
+pub fn utf16_len(text: &str) -> u32 {
+    text.chars().map(|c| c.len_utf16() as u32).sum()
 }
 
 /// Convert a byte range to an LSP Range
@@ -135,6 +131,12 @@ pub fn follows_as(before: &str) -> bool {
         .is_some_and(|rest| rest.ends_with(char::is_whitespace))
 }
 
+/// Where the word that ends at byte `offset` starts: `offset` itself when no
+/// identifier character is before it.
+pub fn word_start(text: &str, offset: usize) -> usize {
+    text[..offset].trim_end_matches(is_ident_char).len()
+}
+
 /// The identifier (alphanumerics + `_`) touching byte `offset`, as its byte
 /// range — `None` when `offset` is past the end or not on an identifier.
 pub fn word_range_at(text: &str, offset: usize) -> Option<(usize, usize)> {
@@ -142,15 +144,8 @@ pub fn word_range_at(text: &str, offset: usize) -> Option<(usize, usize)> {
         return None;
     }
 
-    let start = text[..offset]
-        .rfind(|c: char| !is_ident_char(c))
-        .map(|i| i + 1)
-        .unwrap_or(0);
-
-    let end = text[offset..]
-        .find(|c: char| !is_ident_char(c))
-        .map(|i| offset + i)
-        .unwrap_or(text.len());
+    let start = word_start(text, offset);
+    let end = text.len() - text[offset..].trim_start_matches(is_ident_char).len();
 
     (start < end).then_some((start, end))
 }
@@ -266,30 +261,34 @@ pub struct PathAt {
     pub continues: bool,
 }
 
+/// The path segments right before byte `at` of `text`, each followed directly
+/// by a `::` (`a` and `b` before the `c` of `a::b::c`), and where the first of
+/// them starts. Stops at whatever isn't an identifier.
+pub fn segments_before(text: &str, mut at: usize) -> (Vec<String>, usize) {
+    let mut segments = vec![];
+    while let Some(before) = text[..at].strip_suffix("::") {
+        let start = word_start(before, before.len());
+        if !is_identifier(&before[start..]) {
+            break;
+        }
+        segments.insert(0, before[start..].to_string());
+        at = start;
+    }
+    (segments, at)
+}
+
 /// The path (`std::validators::StringBounds`) the identifier under `offset`
 /// is part of, with the cursor's segment. Segments are joined only by a
 /// directly adjacent `::`; `None` off an identifier.
 pub fn path_at(text: &str, offset: usize) -> Option<PathAt> {
     let (start, end) = word_range_at(text, offset)?;
-    if !text[start..].starts_with(|c: char| c.is_alphabetic() || c == '_') {
+    let word = &text[start..end];
+    if !is_identifier(word) {
         return None;
     }
 
-    let mut segments = vec![text[start..end].to_string()];
-    let mut at = start;
-    while text[..at].ends_with("::") {
-        let before = &text[..at - 2];
-        let segment_start = before
-            .rfind(|c: char| !is_ident_char(c))
-            .map_or(0, |i| i + 1);
-        let segment = &before[segment_start..];
-        if segment.is_empty() || !segment.starts_with(|c: char| c.is_alphabetic() || c == '_') {
-            break;
-        }
-        segments.insert(0, segment.to_string());
-        at = segment_start;
-    }
-
+    let (mut segments, _) = segments_before(text, start);
+    segments.push(word.to_string());
     Some(PathAt {
         segments,
         range: (start, end),
@@ -320,6 +319,43 @@ mod tests {
     }
 
     #[test]
+    fn a_position_counts_utf16_units() {
+        // An `é` is one unit in two bytes, an emoji two units in four.
+        let text = "é😀x";
+        assert_eq!(offset_to_position(text, 6), Position::new(0, 3));
+        assert_eq!(position_to_offset(text, Position::new(0, 3)), Some(6));
+        // Nowhere a client or a span should point, but no reason to panic.
+        assert_eq!(position_to_offset(text, Position::new(0, 2)), Some(6));
+        assert_eq!(offset_to_position(text, 4), Position::new(0, 1));
+        assert_eq!(offset_to_position(text, 99), Position::new(0, 4));
+    }
+
+    #[test]
+    fn a_position_past_its_line_is_the_lines_end() {
+        let text = "ab\ncd";
+        assert_eq!(position_to_offset(text, Position::new(0, 9)), Some(2));
+        assert_eq!(position_to_offset(text, Position::new(1, 9)), Some(5));
+        assert_eq!(position_to_offset(text, Position::new(2, 0)), None);
+    }
+
+    #[test]
+    fn the_empty_last_line_is_a_line() {
+        assert_eq!(position_to_offset("", Position::new(0, 0)), Some(0));
+        assert_eq!(position_to_offset("a\n", Position::new(1, 0)), Some(2));
+        assert_eq!(offset_to_position("a\n", 2), Position::new(1, 0));
+    }
+
+    #[test]
+    fn a_crlf_ends_a_line_and_is_no_part_of_it() {
+        let text = "ab\r\ncd\r\n";
+        assert_eq!(position_to_offset(text, Position::new(0, 9)), Some(2));
+        assert_eq!(position_to_offset(text, Position::new(1, 1)), Some(5));
+        assert_eq!(position_to_offset(text, Position::new(2, 0)), Some(8));
+        assert_eq!(offset_to_position(text, 3), Position::new(0, 2));
+        assert_eq!(offset_to_position(text, 5), Position::new(1, 1));
+    }
+
+    #[test]
     fn test_word_range_at() {
         let text = "user: User[]";
         assert_eq!(word_range_at(text, 8), Some((6, 10)));
@@ -330,6 +366,11 @@ mod tests {
             "just past a word still counts"
         );
         assert_eq!(word_range_at(text, 5), None);
+        assert_eq!(
+            word_range_at("—User", 3),
+            Some((3, 7)),
+            "after a character of several bytes"
+        );
     }
 
     #[test]

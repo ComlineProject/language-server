@@ -6,6 +6,8 @@ use std::path::Path;
 
 use lsp_types::{CompletionItem, Hover, HoverContents, MarkedString, Position, TextEdit, Url};
 
+use crate::util::position_to_offset;
+
 /// The URI of the schema a test edits.
 pub fn test_uri() -> Url {
     Url::parse("file:///test.ids").unwrap()
@@ -49,15 +51,9 @@ fn marked_text(marked: MarkedString) -> String {
     }
 }
 
-/// `text` with `edit` applied. A position's character counts bytes.
+/// `text` with `edit` applied.
 pub fn apply_edit(text: &str, edit: &TextEdit) -> String {
-    let offset = |p: Position| {
-        text.split_inclusive('\n')
-            .take(p.line as usize)
-            .map(str::len)
-            .sum::<usize>()
-            + p.character as usize
-    };
+    let offset = |p| position_to_offset(text, p).expect("a line of the text");
     format!(
         "{}{}{}",
         &text[..offset(edit.range.start)],
