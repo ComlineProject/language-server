@@ -361,18 +361,7 @@ impl LanguageServer for Backend {
                     SemanticTokensServerCapabilities::SemanticTokensOptions(
                         SemanticTokensOptions {
                             legend: SemanticTokensLegend {
-                                // Order must match the indices in
-                                // `handlers::semantic_tokens` (`LEGEND_TYPES`).
-                                token_types: vec![
-                                    SemanticTokenType::KEYWORD,
-                                    SemanticTokenType::TYPE,
-                                    SemanticTokenType::STRING,
-                                    SemanticTokenType::COMMENT,
-                                    SemanticTokenType::NUMBER,
-                                    SemanticTokenType::DECORATOR,
-                                    SemanticTokenType::NAMESPACE,
-                                    SemanticTokenType::VARIABLE,
-                                ],
+                                token_types: crate::handlers::semantic_tokens::LEGEND.to_vec(),
                                 token_modifiers: vec![],
                             },
                             range: Some(false),
