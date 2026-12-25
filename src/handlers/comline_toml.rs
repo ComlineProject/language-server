@@ -103,13 +103,13 @@ fn block_language(lines: &[&str], line: usize) -> Option<String> {
 /// enum values, `language` from config.idp, and `wire` keys from the
 /// declarations in view.
 pub fn completion(text: &str, position: Position, context: &Context) -> Vec<CompletionItem> {
-    let lines: Vec<&str> = text.split('\n').collect();
-    let line_index = position.line as usize;
-    let Some(line) = lines.get(line_index) else {
+    let Some(offset) = position_to_offset(text, position) else {
         return vec![];
     };
-    let before: String = line.chars().take(position.character as usize).collect();
-    let trimmed = before.trim_start();
+    let lines: Vec<&str> = text.split('\n').collect();
+    let line_index = position.line as usize;
+    let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let trimmed = text[line_start..offset].trim_start();
 
     if trimmed.starts_with('[') {
         let tables = ["generate", "generate.target", "generate.wire"].map(|name| (name.to_string(), None));
@@ -496,6 +496,18 @@ mod tests {
         );
         assert_eq!(labels(&items), ["collect", "first"]);
         assert_eq!(items[0].insert_text.as_deref(), Some("collect"));
+    }
+
+    #[test]
+    fn a_character_of_several_units_does_not_move_the_cursor() {
+        // Counted as one character, the emoji put the cursor behind the `=`,
+        // where a value goes.
+        let items = completion(
+            "[generate.wire]\n\"😀\"= 1\n",
+            Position::new(1, 4),
+            &context(),
+        );
+        assert!(labels(&items).contains(&"com.acme.lines@1"));
     }
 
     #[test]
