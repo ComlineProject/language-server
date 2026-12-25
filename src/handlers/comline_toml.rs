@@ -13,7 +13,8 @@ use crate::analysis::comline_toml::{self as toml, Context, KnownWireEntry};
 use crate::analysis::generation;
 use crate::handlers::markdown;
 use crate::util::{
-    byte_range_to_lsp_range, file_edit, matching_brace, position_to_offset,
+    byte_range_to_lsp_range, code_only, file_edit, matching_brace, position_to_offset,
+    word_occurrences,
 };
 
 /// Hover: a key's description from the schema; for a `wire` key, the
@@ -337,33 +338,25 @@ pub fn check_generator(written: &str) -> CodeAction {
     }
 }
 
-/// The `{` opening `key = {` at or after `from`, within `until`.
-fn block_of(text: &str, key: &str, from: usize, until: usize) -> Option<(usize, usize)> {
-    let mut at = from;
-    while let Some(found) = text[at..until].find(key) {
-        let start = at + found;
-        let rest = &text[start + key.len()..until];
-        let before_ok =
-            start == 0 || !text[..start].ends_with(|c: char| c.is_alphanumeric() || c == '_');
-        let trimmed = rest.trim_start();
-        if before_ok && trimmed.starts_with('=') && trimmed[1..].trim_start().starts_with('{') {
-            let open = start
-                + key.len()
-                + (rest.len() - trimmed.len())
-                + 1
-                + (trimmed[1..].len() - trimmed[1..].trim_start().len());
-            return Some((open, matching_brace(text, open)?));
-        }
-        at = start + key.len();
-    }
-    None
+/// Where the braces of `key = { ... }` are in `code` (a manifest's
+/// [`code_only`]), between `from` and `until`.
+fn block_of(code: &str, key: &str, from: usize, until: usize) -> Option<(usize, usize)> {
+    let open = word_occurrences(&code[from..until], key)
+        .into_iter()
+        .find_map(|i| {
+            let after = &code[from + i + key.len()..until];
+            let value = after.trim_start().strip_prefix('=')?.trim_start();
+            value.starts_with('{').then(|| until - value.len())
+        })?;
+    Some((open, matching_brace(code, open)?))
 }
 
 /// `manifest` with `language#version = {}` added to
 /// `code_generation.languages`, creating either block when missing.
 pub fn declare_language(manifest: &str, language: &str, version: &str) -> String {
     let entry = format!("{language}#{version} = {{}}");
-    let Some((cg_open, cg_close)) = block_of(manifest, "code_generation", 0, manifest.len()) else {
+    let code = code_only(manifest);
+    let Some((cg_open, cg_close)) = block_of(&code, "code_generation", 0, code.len()) else {
         let separator = if manifest.ends_with('\n') || manifest.is_empty() {
             ""
         } else {
@@ -371,7 +364,7 @@ pub fn declare_language(manifest: &str, language: &str, version: &str) -> String
         };
         return format!("{manifest}{separator}\ncode_generation = {{\n    languages = {{\n        {entry}\n    }}\n}}\n");
     };
-    match block_of(manifest, "languages", cg_open, cg_close) {
+    match block_of(&code, "languages", cg_open, cg_close) {
         Some((_, close)) => {
             let line_start = manifest[..close].rfind('\n').map_or(0, |n| n + 1);
             let indent: String = manifest[line_start..close]
@@ -691,6 +684,11 @@ mod tests {
         assert_eq!(
             declare_language("congregation p\ncode_generation = { languages = { rust#1.85.0 = {} } }\n", "typescript", "5.0"),
             "congregation p\ncode_generation = { languages = { rust#1.85.0 = {}\n    typescript#5.0 = {}\n} }\n"
+        );
+        // Nothing in a comment is a block, or the end of one.
+        assert_eq!(
+            declare_language("// code_generation = { }\ncode_generation = {\n    languages = {\n        rust#1.85.0 = {} // }\n    }\n}\n", "typescript", "5.0"),
+            "// code_generation = { }\ncode_generation = {\n    languages = {\n        rust#1.85.0 = {} // }\n        typescript#5.0 = {}\n    }\n}\n"
         );
     }
 
