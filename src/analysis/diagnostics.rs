@@ -8,6 +8,7 @@ use crate::analysis::import_check::{self, UnresolvedImport, UnverifiedImport};
 use crate::analysis::names::Names;
 use crate::analysis::project::Project;
 use crate::analysis::source;
+use crate::analysis::stdlib;
 use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
 use comline_core::diagnostics::{Fix, Severity};
 use comline_core::edition::{self, Edition};
@@ -43,7 +44,8 @@ pub const UNRESOLVED_IMPORT: &str = "import::unresolved";
 pub const UNVERIFIED_IMPORT: &str = "import::unverified";
 
 /// The `code` of a schema file whose own name can't be used - an IDL
-/// keyword, or a name a target language's module system has spoken for.
+/// keyword, a name a target language's module system has spoken for, or
+/// another package's.
 pub const RESERVED_SCHEMA_NAME: &str = "schema::reserved-name";
 
 /// The `code` of a name declared twice in one schema - a struct and an
@@ -531,7 +533,7 @@ pub fn project_diagnostics_with<'a>(
         diagnostics.extend(generation::connection_diagnostics(project, doc));
         diagnostics.extend(crate::analysis::connections::diagnostics(project, doc));
     }
-    diagnostics.extend(reserved_name_diagnostic(here));
+    diagnostics.extend(reserved_name_diagnostic(project, doc));
     // What the package's edition deprecates or removes. A dependency's
     // schemas are on their own package's edition, and not this one's to fix.
     if here.dependency.is_none() {
@@ -833,25 +835,45 @@ pub(crate) fn package_wire(project: &Project, own: &[ConfigUnit]) -> PackageWire
     PackageWire::of(own, written.iter().map(Vec::as_slice))
 }
 
-/// A file whose own name core refuses to compile.
+/// A file whose own name core refuses to compile: one no generated module can
+/// have, or one that would pass for another package's.
 ///
 /// Core enforces this on the build path, which the language server does not
 /// run, so without this the editor would stay silent about a file that
 /// cannot build at all - the one disagreement with `comline build` worth
 /// going out of the way to avoid. The whole file is what's wrong, so it's
 /// reported at the top rather than at some span inside it.
-fn reserved_name_diagnostic(here: &crate::analysis::project::ProjectDoc) -> Option<Diagnostic> {
+fn reserved_name_diagnostic(project: &Project, doc: usize) -> Option<Diagnostic> {
+    let here = &project.docs[doc];
     // A dependency's own schemas are not this package's to rename, and
     // nothing here is editing them.
     if here.dependency.is_some() {
         return None;
     }
-    let (segment, reason) = layout::reserved_in_namespace(&here.namespace)?;
+    let first = here.namespace.first()?;
+    let message = if let Some((segment, reason)) = layout::reserved_in_namespace(&here.namespace) {
+        format!(
+            "this schema uses the reserved name '{segment}' - {}",
+            reason.help()
+        )
+    } else {
+        let owner = if first == stdlib::NAME {
+            "the standard library".to_string()
+        } else if project.dependencies.iter().any(|d| d.name == *first) {
+            format!("the dependency '{first}'")
+        } else {
+            return None;
+        };
+        format!(
+            "this schema is named like {owner} - rename the module '{first}': under that name \
+             its imports wouldn't be checked, and its protocols wouldn't count as this package's"
+        )
+    };
     Some(comline_diagnostic(
         Range::default(),
         DiagnosticSeverity::ERROR,
         Some(RESERVED_SCHEMA_NAME),
-        format!("this schema uses the reserved name '{segment}' - {}", reason.help()),
+        message,
     ))
 }
 
@@ -2235,11 +2257,14 @@ mod reserved_schema_name_tests {
 
     fn diagnostics_for(path: &str) -> Vec<Diagnostic> {
         let uri = Url::parse(path).unwrap();
-        let project = Project::with_active(
-            &uri,
-            "struct Thing {\n    id: u64\n}\n",
-            &[] as &[SourceFile],
+        let manifest = SourceFile::local(
+            Url::parse("file:///pkg/config.idp").unwrap(),
+            "congregation pkg\nspecification_version = 1\n\
+             dependencies = {\n    shared = {\n        path = \"../shared\"\n    }\n}\n"
+                .to_string(),
         );
+        let others = [manifest];
+        let project = Project::with_active(&uri, "struct Thing {\n    id: u64\n}\n", &others);
         let doc = project.index_of(&uri).unwrap();
         project_diagnostics(&project, doc)
     }
@@ -2283,9 +2308,27 @@ mod reserved_schema_name_tests {
         assert!(reserved("file:///pkg/src/main/foo.ids").is_some());
     }
 
+    /// It would pass for that package's, whose schemas a build reads as given.
+    #[test]
+    fn a_name_of_another_package_is_flagged() {
+        for (path, owner) in [
+            ("std", "the standard library"),
+            ("shared", "the dependency 'shared'"),
+            ("shared/users", "the dependency 'shared'"),
+        ] {
+            let d = reserved(&format!("file:///pkg/src/{path}.ids")).expect(path);
+            assert!(
+                d.message.contains(&format!("named like {owner}")),
+                "{}",
+                d.message
+            );
+        }
+    }
+
     #[test]
     fn an_ordinary_name_is_not_flagged() {
         assert!(reserved("file:///pkg/src/greeting.ids").is_none());
+        assert!(reserved("file:///pkg/src/users/shared.ids").is_none());
     }
 }
 
