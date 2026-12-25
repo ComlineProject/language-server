@@ -356,3 +356,34 @@ fn the_last_of_several_changes_is_the_text() {
     );
     client.expect_diagnostics("app/src/a.ids", &["'C' is not in scope"]);
 }
+
+// ---- A `comline.toml` and the package it generates
+
+#[test]
+fn a_language_is_declared_in_the_package_that_is_generated() {
+    let toml = "package = \"../app\"\n\n[[generate.target]]\nlanguage = \"typescript\"\n";
+    let mut client = Client::open(
+        "generated",
+        &[
+            (
+                "app/config.idp",
+                &app("code_generation = { languages = { rust#1.85.0 = {} } }\n"),
+            ),
+            ("app/src/a.ids", "struct A {\n    x: u32\n}\n"),
+            ("gen/comline.toml", toml),
+        ],
+    );
+    let uri = client.uri("gen/comline.toml");
+    let range = json!({"start": {"line": 3, "character": 11}, "end": {"line": 3, "character": 23}});
+    let diagnostic = json!({"range": range, "message": "", "data": {"fix": "declare-language", "language": "typescript"}});
+    let actions = client.ask(
+        "textDocument/codeAction",
+        json!({"textDocument": {"uri": uri}, "range": range, "context": {"diagnostics": [diagnostic]}}),
+    );
+    let edited = client.uri("app/config.idp");
+    let changes = &actions[0]["edit"]["changes"][edited.as_str()];
+    assert!(
+        changes[0]["newText"].to_string().contains("typescript#"),
+        "{actions}"
+    );
+}
