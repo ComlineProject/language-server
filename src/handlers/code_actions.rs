@@ -18,15 +18,6 @@ use lsp_types::{
 };
 use serde_json::json;
 
-/// Get code actions for a given range, considering only this file.
-pub fn get_code_actions(
-    source: &str,
-    uri: &Url,
-    params: &CodeActionParams,
-) -> Vec<CodeActionOrCommand> {
-    get_code_actions_with_project::<(Url, String)>(source, uri, params, &[])
-}
-
 /// Get code actions for a given range, with `other_files` (every other
 /// file in the package, plus its dependencies' and its `config.idp`) as the
 /// project: one "Add `use ...`" quick fix per file that declares a type used
@@ -469,7 +460,9 @@ mod tests {
     fn nothing_to_fix_in_a_file_on_its_own() {
         let source = "struct User {}";
         let uri = Url::parse("file:///test.ids").unwrap();
-        assert!(get_code_actions(source, &uri, &params(&uri, Range::default())).is_empty());
+        let params = params(&uri, Range::default());
+        let actions = get_code_actions_with_project::<(Url, String)>(source, &uri, &params, &[]);
+        assert!(actions.is_empty());
     }
 
     #[test]
@@ -860,11 +853,8 @@ mod duplicate_name_tests {
     #[test]
     fn a_plain_message_with_placeholders_gets_an_f_string_fix() {
         let source = "validator NonEmpty for string {\n    validate {\n        assert(value.length > 0, \"{value.name} is empty\")\n    }\n}\n";
-        let r = crate::parser::parse(source).unwrap();
-        let diagnostics =
-            crate::analysis::diagnostics::all_diagnostics(source, &r.errors, r.document.as_ref());
         let mut at = at(2, 40);
-        at.context.diagnostics = diagnostics;
+        at.context.diagnostics = crate::test_support::diagnostics_in(source);
         let fix = only(source, &at, "f-string");
         assert_eq!(fix.is_preferred, Some(true));
         let edit = &fix.edit.unwrap().changes.unwrap()[&uri()][0];
@@ -992,8 +982,8 @@ mod duplicate_name_tests {
 #[cfg(test)]
 mod own_schema_path_tests {
     use super::*;
-    use crate::analysis::diagnostics::project_diagnostics;
     use crate::analysis::source::SourceFile;
+    use crate::test_support::project_diagnostics;
     use lsp_types::{CodeActionContext, Position, TextDocumentIdentifier};
 
     fn params(uri: &Url, range: Range, diagnostics: Vec<Diagnostic>) -> CodeActionParams {
@@ -1145,8 +1135,8 @@ mod own_schema_path_tests {
 #[cfg(test)]
 mod reference_tests {
     use super::*;
-    use crate::analysis::diagnostics::project_diagnostics;
     use crate::analysis::source::SourceFile;
+    use crate::test_support::project_diagnostics;
     use lsp_types::{CodeActionContext, Position, TextDocumentIdentifier};
 
     const MANIFEST: &str = "congregation app\nspecification_version = 1\n\n\

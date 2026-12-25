@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::{completions_at, test_uri};
+use crate::test_support::completions_at;
 
 #[test]
 fn test_keyword_completions() {
@@ -15,7 +15,6 @@ fn test_keyword_completions() {
 }
 /// Completion labels at the end of `source`.
 fn labels_at_end(source: &str) -> Vec<String> {
-    let uri = test_uri();
     let line = source.lines().count().saturating_sub(1) as u32;
     let column = source.rsplit('\n').next().unwrap_or("").len() as u32;
     let line = if source.ends_with('\n') {
@@ -23,7 +22,7 @@ fn labels_at_end(source: &str) -> Vec<String> {
     } else {
         line
     };
-    get_completions(source, &uri, Position::new(line, column))
+    completions_at(source, line, column)
         .into_iter()
         .map(|c| c.label)
         .collect()
@@ -39,8 +38,7 @@ fn after_a_validators_name_only_for_is_offered() {
 }
 #[test]
 fn accepting_for_reopens_the_suggestions_on_the_types() {
-    let uri = test_uri();
-    let item = get_completions("validator Positive ", &uri, Position::new(0, 19)).remove(0);
+    let item = completions_at("validator Positive ", 0, 19).remove(0);
     assert_eq!(item.insert_text.as_deref(), Some("for "));
     assert_eq!(
         item.command.map(|c| c.command).as_deref(),
@@ -175,9 +173,8 @@ fn length_is_offered_only_when_a_target_can_have_one() {
 }
 #[test]
 fn the_params_item_reopens_on_the_properties() {
-    let uri = test_uri();
     let source = "validator V for u8 {\n    validate {\n        assert(";
-    let items = get_completions(source, &uri, Position::new(2, 15));
+    let items = completions_at(source, 2, 15);
     let params = items.into_iter().find(|c| c.label == "params").unwrap();
     assert_eq!(params.insert_text.as_deref(), Some("params."));
     assert!(params.command.is_some());
@@ -228,9 +225,7 @@ fn typing_a_use_path_offers_path_starts_not_everything() {
     // Once fell through every specific check to `Unknown`, dumping
     // keywords + primitives + every known type after `use `.
     let source = "use pk";
-    let uri = test_uri();
-    let position = Position::new(0, 6);
-    let labels: Vec<String> = get_completions(source, &uri, position)
+    let labels: Vec<String> = completions_at(source, 0, 6)
         .into_iter()
         .map(|c| c.label)
         .collect();
@@ -239,9 +234,8 @@ fn typing_a_use_path_offers_path_starts_not_everything() {
 #[test]
 fn test_completion_after_colon() {
     let source = "struct User {\n    name: ";
-    let uri = test_uri();
-    let position = Position::new(1, 10); // After ":"
-    let completions = get_completions(source, &uri, position);
+    // After ":"
+    let completions = completions_at(source, 1, 10);
     // Should include types
     assert!(!completions.is_empty());
     assert!(completions.iter().any(|c| c.label == "string"));
@@ -279,17 +273,14 @@ fn protocol_body_offers_function_not_types_or_top_level_keywords() {
 #[test]
 fn typing_a_function_name_offers_nothing() {
     let source = "protocol Thing {\n    function f";
-    let uri = test_uri();
-    let position = Position::new(1, 13);
-    assert!(get_completions(source, &uri, position).is_empty());
+    assert!(completions_at(source, 1, 13).is_empty());
 }
 #[test]
 fn typing_any_declaration_name_offers_nothing() {
-    let uri = test_uri();
     for source in ["struct Us", "enum Sta", "const MA", "type Use", "error No"] {
-        let position = Position::new(0, source.chars().count() as u32);
+        let end = source.chars().count() as u32;
         assert!(
-            get_completions(source, &uri, position).is_empty(),
+            completions_at(source, 0, end).is_empty(),
             "expected no completions while typing the name in {source:?}"
         );
     }
@@ -297,9 +288,7 @@ fn typing_any_declaration_name_offers_nothing() {
 #[test]
 fn enum_body_offers_nothing() {
     let source = "enum Status {\n    Active\n    P";
-    let uri = test_uri();
-    let position = Position::new(2, 5);
-    assert!(get_completions(source, &uri, position).is_empty());
+    assert!(completions_at(source, 2, 5).is_empty());
 }
 #[test]
 fn named_settings_body_offers_catalog_keys_not_global_keywords() {
@@ -496,9 +485,8 @@ fn a_decl_scoped_key_is_offered_once_a_decl_path_is_typed() {
     // unscoped patterns all start with a group name, so typing
     // `struct.` matched none of them.
     let source = "settings {\n    struct.field.";
-    let uri = test_uri();
-    let position = Position::new(1, source.lines().last().unwrap().chars().count() as u32);
-    let completions = get_completions(source, &uri, position);
+    let end = source.lines().last().unwrap().chars().count() as u32;
+    let completions = completions_at(source, 1, end);
     let labels: Vec<&str> = completions.iter().map(|c| c.label.as_str()).collect();
     assert!(labels.contains(&"validators.allowed"), "{labels:?}");
     assert!(labels.contains(&"annotations.<name>.allowed"), "{labels:?}");
@@ -548,9 +536,8 @@ fn the_diagnostics_level_key_survives_typing_past_its_group() {
     // wildcard, so this entry was filtered out the moment anything was
     // typed after `diagnostics.` - exactly when it is most wanted.
     let source = "settings {\n    diagnostics.\"validation::deprecated-type-usage\".";
-    let uri = test_uri();
-    let position = Position::new(1, source.lines().last().unwrap().chars().count() as u32);
-    let completions = get_completions(source, &uri, position);
+    let end = source.lines().last().unwrap().chars().count() as u32;
+    let completions = completions_at(source, 1, end);
     let labels: Vec<&str> = completions.iter().map(|c| c.label.as_str()).collect();
     assert!(labels.contains(&"level"), "{labels:?}");
 }
@@ -615,10 +602,9 @@ fn envelopes_choice_list_comes_from_core_not_a_local_copy() {
 }
 /// Completion labels at the end of `line` (0-based) of `source`.
 fn labels_at_end_of(source: &str, line: u32) -> Vec<String> {
-    let uri = test_uri();
     let text = source.lines().nth(line as usize).unwrap();
-    let position = Position::new(line, text.chars().count() as u32);
-    get_completions(source, &uri, position)
+    let end = text.chars().count() as u32;
+    completions_at(source, line, end)
         .into_iter()
         .map(|c| c.label)
         .collect()
@@ -660,42 +646,37 @@ fn a_marker_annotation_inserts_no_value_half() {
 #[test]
 fn type_position_survives_interior_whitespace() {
     let source = "struct X {\n    test:  "; // two trailing spaces
-    let uri = test_uri();
-    let position = Position::new(1, source.lines().last().unwrap().chars().count() as u32);
-    let completions = get_completions(source, &uri, position);
+    let end = source.lines().last().unwrap().chars().count() as u32;
+    let completions = completions_at(source, 1, end);
     assert!(completions.iter().any(|c| c.label == "u32"));
 }
 #[test]
 fn type_position_survives_a_partial_type_name() {
     let source = "struct X {\n    test: u";
-    let uri = test_uri();
-    let position = Position::new(1, source.lines().last().unwrap().chars().count() as u32);
-    let completions = get_completions(source, &uri, position);
+    let end = source.lines().last().unwrap().chars().count() as u32;
+    let completions = completions_at(source, 1, end);
     assert!(completions.iter().any(|c| c.label == "u64"));
 }
 #[test]
 fn union_member_position_offers_types() {
     let source = "struct X {\n    v: union(";
-    let uri = test_uri();
-    let position = Position::new(1, source.lines().last().unwrap().chars().count() as u32);
-    let completions = get_completions(source, &uri, position);
+    let end = source.lines().last().unwrap().chars().count() as u32;
+    let completions = completions_at(source, 1, end);
     assert!(completions.iter().any(|c| c.label == "u32"));
 }
 #[test]
 fn return_type_position_offers_types() {
     let source = "protocol P {\n    function f() -> ";
-    let uri = test_uri();
-    let position = Position::new(1, source.lines().last().unwrap().chars().count() as u32);
-    let completions = get_completions(source, &uri, position);
+    let end = source.lines().last().unwrap().chars().count() as u32;
+    let completions = completions_at(source, 1, end);
     assert!(completions.iter().any(|c| c.label == "string"));
 }
 #[test]
 fn function_arg_list_offers_types_not_declaration_keywords() {
     // No `name:` yet - a bare type is also valid grammar here.
     let source = "protocol P {\n    function f(";
-    let uri = test_uri();
-    let position = Position::new(1, source.lines().last().unwrap().chars().count() as u32);
-    let completions = get_completions(source, &uri, position);
+    let end = source.lines().last().unwrap().chars().count() as u32;
+    let completions = completions_at(source, 1, end);
     assert!(completions.iter().any(|c| c.label == "u32"));
     assert!(!completions.iter().any(|c| c.label == "struct"));
 }
@@ -743,25 +724,22 @@ fn annotation_key_still_resolves_while_partially_typed() {
 #[test]
 fn annotation_in_an_enum_body_offers_nothing() {
     let source = "enum Status {\n    @";
-    let uri = test_uri();
-    let position = Position::new(1, 5);
-    assert!(get_completions(source, &uri, position).is_empty());
+    assert!(completions_at(source, 1, 5).is_empty());
 }
 #[test]
 fn no_completions_inside_comments_or_strings() {
-    let uri = test_uri();
     // inside a `///` docstring
     let src = "/// Message that can be se\nstruct M {}\n";
-    assert!(get_completions(src, &uri, Position::new(0, 25)).is_empty());
+    assert!(completions_at(src, 0, 25).is_empty());
     // inside a `//` comment after code
     let src = "struct M { a: u8 } // note he\n";
-    assert!(get_completions(src, &uri, Position::new(0, 27)).is_empty());
+    assert!(completions_at(src, 0, 27).is_empty());
     // inside a string literal
     let src = "error E {\n    message = \"oops re\n}\n";
-    assert!(get_completions(src, &uri, Position::new(1, 20)).is_empty());
+    assert!(completions_at(src, 1, 20).is_empty());
     // code before a trailing comment on the same line still completes
     let src = "struct M {\n    name:  // a field\n}\n";
-    assert!(!get_completions(src, &uri, Position::new(1, 10)).is_empty());
+    assert!(!completions_at(src, 1, 10).is_empty());
 }
 #[test]
 fn strip_comments_and_strings_preserves_length_and_newlines() {
@@ -798,8 +776,7 @@ fn completion_works_right_after_a_multi_line_block_comment() {
     // declaration sitting earlier in the file must not throw off
     // completion context for real code afterward.
     let source = "/*\nerror Test {\n    message = \"\"\n}\n*/\nstruct M {\n    \n}\n";
-    let uri = test_uri();
-    let items = get_completions(source, &uri, Position::new(6, 4));
+    let items = completions_at(source, 6, 4);
     // StructBody context: the one modifier keyword a field can start
     // with. Confirms the commented-out `error Test { ... }` above
     // didn't throw off the brace-balance scan that finds this is
@@ -1081,11 +1058,7 @@ fn a_deprecated_keyword_or_primitive_is_tagged_in_completions() {
 
 #[test]
 fn the_language_deprecates_no_completion_yet() {
-    let items = get_completions(
-        "",
-        &Url::parse("file:///a.ids").unwrap(),
-        Position::new(0, 0),
-    );
+    let items = completions_at("", 0, 0);
     assert!(!items.is_empty());
     assert!(items.iter().all(|i| i.tags.is_none()));
 }

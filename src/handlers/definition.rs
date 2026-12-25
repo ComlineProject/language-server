@@ -6,15 +6,6 @@ use crate::analysis::source::ProjectSource;
 use crate::util::position_to_offset;
 use lsp_types::{GotoDefinitionResponse, Location, Position, Range, Url};
 
-/// Find the definition of a symbol at a position, considering only this file.
-pub fn find_definition(
-    source: &str,
-    uri: &Url,
-    position: Position,
-) -> Option<GotoDefinitionResponse> {
-    find_definition_with_project::<(Url, String)>(source, uri, position, &[])
-}
-
 /// Find the definition of a symbol at a position, also searching
 /// `other_files` (every other file in the project, as `(uri, source)`
 /// pairs) when it isn't declared in this file. See [`Project::resolve`]
@@ -68,6 +59,15 @@ fn module_definition(source: &str, uri: &Url, offset: usize, project: &Project) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The definition in a file on its own.
+    fn find_definition(
+        source: &str,
+        uri: &Url,
+        position: Position,
+    ) -> Option<GotoDefinitionResponse> {
+        find_definition_with_project::<(Url, String)>(source, uri, position, &[])
+    }
 
     #[test]
     fn a_type_reference_goes_to_the_declaration_not_a_settings_preset() {

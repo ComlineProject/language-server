@@ -27,11 +27,6 @@ use comline_core::settings::keys::{self, NameKind};
 use lsp_types::{CompletionItem, CompletionItemKind, Position, SymbolKind, Url};
 
 
-/// Get completion suggestions at a position, considering only this file.
-pub fn get_completions(source: &str, uri: &Url, position: Position) -> Vec<CompletionItem> {
-    get_completions_with_project::<(Url, String)>(source, uri, position, &[])
-}
-
 /// Get completion suggestions at a position, with `other_files` (every
 /// other file in the package, as `(uri, source)` pairs) as the project: in a type
 /// position, the types this file's `use`s bring in from them, and then
