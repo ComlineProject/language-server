@@ -11,11 +11,9 @@ use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
 use comline_core::diagnostics::{Fix, Severity};
 use comline_core::edition::{self, Edition};
 use comline_core::package::layout;
-use comline_core::schema::idl::grammar::{Declaration, Document};
+use comline_core::schema::idl::grammar::Document;
 use comline_core::schema::idl::vocabulary;
-use comline_core::schema::ir::compiler::import_resolver::{
-    declared_alias_target, declared_validator_properties, declared_validator_targets,
-};
+use comline_core::schema::ir::compiler::import_resolver::ProjectImports;
 use comline_core::schema::ir::compiler::interpreter::incremental::IncrementalInterpreter;
 use comline_core::schema::ir::compiler::settings::enforcement::check_settings_enforcement;
 use comline_core::schema::ir::compiler::settings::resolution::check_settings_conflicts;
@@ -212,57 +210,22 @@ pub fn edition_diagnostics(
         .collect()
 }
 
-/// `document` frozen the way validation reads it: its own units, then
-/// `extra` (imports core can't see from one file alone), behind a
-/// `Namespace` unit when the module path is known.
-fn frozen_units(
-    document: &Document,
-    extra: Vec<FrozenUnit>,
-    namespace: &[String],
-) -> Vec<FrozenUnit> {
-    let mut units = IncrementalInterpreter::from_declarations(document.0.clone());
-    units.extend(extra);
-    if !namespace.is_empty() {
-        // `from_declarations` has no project context and so emits no
-        // `Namespace` unit of its own; the project does know the file's
-        // module path, so core gets told the same thing a real build knows.
-        units.insert(0, FrozenUnit::Namespace(namespace.join("::")));
-    }
-    units
-}
-
-/// What core's validation asks about names a file imports - an imported
-/// validator's `for` targets and properties, what an imported `type` alias
-/// stands for, whether an imported type carries any data -
-/// answered from the declaration the file's own scope brings in
-/// ([`Project::resolve`]), read with core's own helpers so the
-/// editor resolves exactly as `comline build` does.
-struct ProjectImports<'p, 'a> {
-    project: &'p Project<'a>,
-    /// What a name written in this file names, by core's reference rule.
+/// What validation asks about the names a file imports: core's own answers
+/// ([`ProjectImports`]), as a build gets them, and what only an editor has to
+/// say.
+struct EditorImports<'p, 'a> {
+    core: ProjectImports<'p>,
     names: &'p Names<'p, 'a>,
     doc: usize,
-    /// Names [`import_check`] gave a stand-in import because their `use` is
-    /// missing - reported as such, never judged against a validator.
+    /// Names [`import_check`] gave a stand-in import because nothing brought
+    /// them into scope - reported as such, never judged against a validator.
     stand_ins: BTreeSet<String>,
 }
 
-impl ProjectImports<'_, '_> {
-    /// The declaration `name`, as this file's units hold it (a qualified type
-    /// by its path from the package's root), refers to: its file and its own
-    /// name there. In scope only, as `comline build` resolves: the
-    /// project-wide fallback would answer for a validator this file never
-    /// imported.
-    fn declaration(&self, name: &str) -> Option<(usize, String)> {
-        self.names.declaration(self.doc, name)
-    }
-}
-
-impl validation::ImportLookup for ProjectImports<'_, '_> {
-    /// A qualified type is a path from the package's root (core#290), which
-    /// needs no `use` of the schema it reaches.
+impl validation::ImportLookup for EditorImports<'_, '_> {
+    /// A schema that doesn't parse right now has whatever is asked of it.
     fn reaches(&self, name: &str) -> bool {
-        self.names.reaches(name)
+        self.core.reaches(name) || self.names.in_unparsed(name)
     }
 
     /// Declared by the official package, the package's `config.idp` or a
@@ -271,7 +234,8 @@ impl validation::ImportLookup for ProjectImports<'_, '_> {
     fn wire_declared(&self, kind: comline_core::wire::WireKind, name: &str) -> bool {
         comline_core::wire::official::resolve(kind, name).is_some()
             || self
-                .project
+                .names
+                .project()
                 .wire_entries
                 .iter()
                 .any(|(n, k)| n == name && *k == kind)
@@ -283,103 +247,35 @@ impl validation::ImportLookup for ProjectImports<'_, '_> {
     /// wire entries only, and takes a custom handshake to establish both
     /// agreements and a custom format or envelope to have vectors.
     fn wire_entries(&self) -> comline_core::schema::ir::unverified::WireEntries<'_> {
-        self.project.wire_entries_for(self.doc)
-    }
-
-    fn validator_targets(&self, name: &str) -> Option<Vec<TypeRef>> {
-        let (doc, real_name) = self.declaration(name)?;
-        declared_validator_targets(&self.names.scope(doc), &real_name)
-    }
-
-    fn alias_target(&self, name: &str) -> Option<TypeRef> {
-        let (doc, real_name) = self.declaration(name)?;
-        declared_alias_target(&self.names.scope(doc), &real_name)
-    }
-
-    fn validator_properties(&self, name: &str) -> Option<Vec<FrozenUnit>> {
-        let (doc, real_name) = self.declaration(name)?;
-        declared_validator_properties(&self.names.scope(doc), &real_name)
+        self.names.project().wire_entries_for(self.doc)
     }
 
     fn is_stand_in(&self, name: &str) -> bool {
         self.stand_ins.contains(name)
     }
 
+    fn kind(&self, name: &str) -> Option<validation::symbols::SymbolType> {
+        self.core.kind(name)
+    }
+
+    fn validator_targets(&self, name: &str) -> Option<Vec<TypeRef>> {
+        self.core.validator_targets(name)
+    }
+
+    fn alias_target(&self, name: &str) -> Option<TypeRef> {
+        self.core.alias_target(name)
+    }
+
+    fn validator_properties(&self, name: &str) -> Option<Vec<FrozenUnit>> {
+        self.core.validator_properties(name)
+    }
+
     fn carries_data(&self, name: &str) -> Option<bool> {
-        let (doc, real_name) = self.declaration(name)?;
-        Some(
-            DeclaredData {
-                names: self.names,
-                answers: HashMap::new(),
-            }
-            .named(doc, &real_name),
-        )
-    }
-}
-
-/// Whether a type declared in the project puts any bytes on the wire,
-/// worked out the way `comline build` does (core's `import_resolver`): from
-/// the declaring file's own declarations, following *that* file's `use`s on
-/// to further files - by its scope, never project-wide. Answers are keyed
-/// by file and name, `None` while one is still being worked out, so a type
-/// that refers to itself, in one file or across several, ends the walk as
-/// carrying data, as core's does.
-struct DeclaredData<'p, 'a> {
-    names: &'p Names<'p, 'a>,
-    answers: HashMap<(usize, String), Option<bool>>,
-}
-
-impl DeclaredData<'_, '_> {
-    /// Whether `name`, declared in `docs[doc]`, carries data. Anything but
-    /// a struct or an alias does: an enum writes an index or a name, and an
-    /// error or a protocol is never an array's element.
-    fn named(&mut self, doc: usize, name: &str) -> bool {
-        let key = (doc, name.to_string());
-        match self.answers.get(&key) {
-            Some(Some(known)) => return *known,
-            Some(None) => return true,
-            None => {}
-        }
-        self.answers.insert(key.clone(), None);
-        let project = self.names.project();
-        let answer = project.docs[doc]
-            .document
-            .0
-            .iter()
-            .find_map(|decl| match &decl.value {
-                Declaration::Struct(s) if s.name() == name => Some(s.fields().iter().any(|field| {
-                    field.value.optional()
-                        || self.carries(doc, &TypeRef::from_grammar(field.value.field_type()))
-                })),
-                Declaration::TypeAlias(a) if a.name() == name => {
-                    Some(self.carries(doc, &TypeRef::from_grammar(a.target_type())))
-                }
-                _ => None,
-            })
-            .unwrap_or(true);
-        self.answers.insert(key, Some(answer));
-        answer
+        self.core.carries_data(name)
     }
 
-    /// Whether `ty`, written in `docs[doc]`, carries data - core's
-    /// `validation::data::carries_data`, with a name resolved in that
-    /// file's scope. A name it can't resolve is taken to carry data: an
-    /// unknown type is reported on its own.
-    fn carries(&mut self, doc: usize, ty: &TypeRef) -> bool {
-        match ty {
-            TypeRef::Unit => false,
-            TypeRef::Primitive(_) | TypeRef::Union(_) => true,
-            // A dynamic array writes its count.
-            TypeRef::Array { length: None, .. } => true,
-            TypeRef::Array {
-                length: Some(0), ..
-            } => false,
-            TypeRef::Array { element, .. } => self.carries(doc, element),
-            TypeRef::Named(name) => match self.names.declaration(doc, name) {
-                Some((doc, real_name)) => self.named(doc, &real_name),
-                None => true,
-            },
-        }
+    fn constant(&self, name: &str) -> Option<validation::constants::ResolvedConstant> {
+        self.core.constant(name)
     }
 }
 
@@ -580,12 +476,10 @@ pub fn project_diagnostics_with<'a>(
     let here = &project.docs[doc];
     let check = import_check::check_with(project, names, doc);
 
-    // A qualified type is frozen as its path from the package's root, as
-    // core's compiler does (core#290), which is what validation reads.
-    let mut units = frozen_units(&here.document, check.scope, &here.namespace);
-    names.freeze(doc, &mut units);
-    let imports = ProjectImports {
-        project,
+    let mut units = names.units(doc);
+    units.extend(check.scope);
+    let imports = EditorImports {
+        core: names.imports(doc),
         names,
         doc,
         stand_ins: check.stand_ins,
@@ -952,8 +846,7 @@ impl<'p, 'a> ImportedBounds<'p, 'a> {
         use comline_core::schema::ir::compiler::bounds::{self, Foreign, Strict};
 
         let here = &self.project.docs[doc];
-        let mut units = frozen_units(&here.document, vec![], &here.namespace);
-        self.names.freeze(doc, &mut units);
+        let mut units = self.names.units(doc);
         let settings = match here.dependency {
             Some(name) => self.project.dependency_settings.get(name),
             None => Some(&self.project.settings),
@@ -977,8 +870,7 @@ impl<'p, 'a> ImportedBounds<'p, 'a> {
         use comline_core::schema::ir::compiler::bounds;
 
         let here = &self.project.docs[doc];
-        let mut units = frozen_units(&here.document, vec![], &here.namespace);
-        self.names.freeze(doc, &mut units);
+        let mut units = self.names.units(doc);
         let settings = match here.dependency {
             Some(name) => self.project.dependency_settings.get(name),
             None => Some(&self.project.settings),
@@ -1534,8 +1426,8 @@ struct User {
         for (source, code, needle) in [
             (
                 "protocol P {\n    function get(u64) -> string ! Nope;\n}\n",
-                "validation::unresolved-throw",
-                "no error named 'Nope'",
+                "reference::not-in-scope",
+                "'Nope' is not in scope",
             ),
             (
                 "struct Thing {\n    id: u64\n}\nprotocol P {\n    function get(u64) -> string ! Thing;\n}\n",
@@ -1549,10 +1441,10 @@ struct User {
             ),
         ] {
             let d = diagnostics_in(source);
-            let found = d
-                .iter()
-                .find(|x| x.code == Some(NumberOrString::String(code.to_string())))
-                .unwrap_or_else(|| panic!("expected {code}, got {d:?}"));
+            let [found] = &d[..] else {
+                panic!("expected {code}, once, got {d:?}");
+            };
+            assert_eq!(found.code, Some(NumberOrString::String(code.to_string())));
             assert_eq!(found.severity, Some(DiagnosticSeverity::ERROR), "{found:?}");
             assert!(found.message.contains(needle), "{found:?}");
             // The help core attaches is the actionable half; this module's
@@ -3238,8 +3130,9 @@ mod reference_tests {
     }
 
     /// The package: manifest, `types` (`User`, `Kind`), the directory
-    /// `billing` (`api` with `Invoice`), a `shared` dependency, and the file
-    /// under test, `src/chat.ids`, first after the manifest.
+    /// `billing` (`api` with `Invoice`), `presets` (the `settings` `Quiet`), a
+    /// `shared` dependency, and the file under test, `src/chat.ids`, first after
+    /// the manifest.
     fn package(chat: &str) -> Vec<SourceFile> {
         vec![
             local("config.idp", MANIFEST),
@@ -3247,6 +3140,10 @@ mod reference_tests {
             local(
                 "src/types.ids",
                 "struct User {\n    id: u64\n}\n\nenum Kind {\n    A\n}\n",
+            ),
+            local(
+                "src/presets.ids",
+                "settings Quiet {\n    validators.allowed = true\n}\n",
             ),
             local(
                 "src/billing/api.ids",
@@ -3293,6 +3190,24 @@ mod reference_tests {
             .as_str()
             .unwrap()
             .to_string()
+    }
+
+    /// The scope rule says what is wrong with a name that isn't in scope, and
+    /// validation what is wrong with one that is: never both.
+    #[test]
+    fn a_throw_of_what_is_no_error_is_reported_once() {
+        for (uses, thrown, code) in [
+            ("", "Nope", "reference::not-in-scope"),
+            ("", "nope::Failed", "reference::qualifier-not-in-scope"),
+            ("use package::types\n\n", "types::Nope", "reference::not-in-scope"),
+            ("use package::types\n\n", "types::User", "validation::throw-not-an-error"),
+            ("use package::presets::Quiet\n\n", "Quiet", "validation::unresolved-throw"),
+        ] {
+            let found = of_chat(&format!(
+                "{uses}protocol P {{\n    function get() -> u64 ! {thrown};\n}}\n"
+            ));
+            assert_eq!(codes(&found), vec![code], "{thrown}: {found:?}");
+        }
     }
 
     #[test]

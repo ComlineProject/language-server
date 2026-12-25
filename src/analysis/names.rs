@@ -14,28 +14,27 @@
 //! server keeps across `await`s; a [`Names`] is built for one request, and
 //! dropped with it.
 //!
-//! A qualified type freezes as its path from the package's root
-//! (`api::Invoice` after `use package::billing::api`, an alias's
-//! `b::Invoice` and `package::billing::api::Invoice` are all
-//! `billing::api::Invoice`), which is what core's validation reads and what
-//! [`Names::freeze`] writes into a file's units.
+//! A file is frozen and its names are looked up in that same context, by core
+//! ([`Names::units`], [`Names::imports`]): what validation reads in the editor
+//! is what it reads in a build.
 
 use std::collections::BTreeSet;
 
 use comline_core::diagnostics::Diagnostic as CoreDiagnostic;
 use comline_core::package::config::idl::grammar as config_grammar;
 use comline_core::package::config::ir::context::ProjectContext;
-use comline_core::schema::ir::compiler::references::{check_references, Resolved, Scope};
+use comline_core::schema::ir::compiler::import_resolver::ProjectImports;
+use comline_core::schema::ir::compiler::interpreter::incremental::IncrementalInterpreter;
+use comline_core::schema::ir::compiler::references::{check_references, Scope};
 use comline_core::schema::ir::context::SchemaContext;
-use comline_core::schema::ir::frozen::types::TypeRef;
 use comline_core::schema::ir::frozen::unit::FrozenUnit;
+use comline_core::schema::ir::frozen::unit_items::Error;
+use comline_core::schema::ir::provenance::Provenance;
 use comline_core::utils::codemap::CodeMap;
 
-use crate::analysis::import_check::importable_names;
 use crate::analysis::imports::ResolvedUse;
 use crate::analysis::project::Project;
 use crate::analysis::stdlib;
-use crate::analysis::symbols::Namespace;
 
 /// The names of a project, as core's reference rule reads them.
 pub struct Names<'p, 'a> {
@@ -51,24 +50,34 @@ impl<'p, 'a> Names<'p, 'a> {
             .or_else(|_| config_grammar::parse("congregation package"))
             .expect("a bare congregation parses");
         let mut context = ProjectContext::with_config(congregation);
-        let schema = |declarations, namespace: &[String], codemap| {
-            let schema =
+        let mut add = |declarations, namespace: &[String], codemap, provenance| {
+            let mut schema =
                 SchemaContext::with_declarations(declarations, namespace.to_vec(), codemap);
-            std::rc::Rc::new(std::cell::RefCell::new(schema))
+            schema.provenance = provenance;
+            context
+                .schema_contexts
+                .push(std::rc::Rc::new(std::cell::RefCell::new(schema)));
         };
         for doc in &project.docs {
             let mut codemap = CodeMap::new();
             codemap.insert_file(doc.namespace.join("/"), doc.source);
-            context
-                .schema_contexts
-                .push(schema(doc.document.0.clone(), &doc.namespace, codemap));
+            let provenance = match doc.dependency {
+                Some(stdlib::NAME) => Provenance::Std,
+                Some(name) => Provenance::Dependency(name.to_string()),
+                None => Provenance::Own,
+            };
+            add(doc.document.0.clone(), &doc.namespace, codemap, provenance);
         }
         // They exist, so a path to one is no unknown path; what they declare
         // isn't known.
+        let dependencies = project
+            .dependencies
+            .iter()
+            .map(|d| d.name.clone())
+            .collect();
         for namespace in &project.unparsed {
-            context
-                .schema_contexts
-                .push(schema(vec![], namespace, CodeMap::new()));
+            let provenance = Provenance::of_namespace(&namespace.join("::"), &dependencies);
+            add(vec![], namespace, CodeMap::new(), provenance);
         }
         Self { project, context }
     }
@@ -84,76 +93,65 @@ impl<'p, 'a> Names<'p, 'a> {
         Scope::new(&doc.document.0, &doc.namespace, &self.context)
     }
 
-    /// The schema (an index into the project's files) and the name in it that
-    /// `name`, as a unit of `docs[doc]` holds it, stands for: a qualified type
-    /// is frozen as its path from the package's root, so it names its schema
-    /// outright; anything else is read through the file's scope, and for the
-    /// names a `use` is still read for in the older, wider way (a validator a
-    /// whole-namespace `use` brought in), through that.
-    pub fn declaration(&self, doc: usize, name: &str) -> Option<(usize, String)> {
-        if let Some(found) = self.by_path(name) {
-            return Some(found);
+    /// `docs[doc]` as a build freezes it: in its project.
+    ///
+    /// Core marks an error the file throws and it finds no declaration of, for
+    /// validation to call unknown. The mark is taken off here: where that is a
+    /// mistake, [`Names::reference_errors`] reports the name itself, and where
+    /// its schema can't be read, it isn't one.
+    pub fn units(&self, doc: usize) -> Vec<FrozenUnit> {
+        let scope = self.scope(doc);
+        let doc = &self.project.docs[doc];
+        let mut units = IncrementalInterpreter::from_declarations_with_context(
+            doc.document.0.clone(),
+            &doc.namespace,
+            &self.context,
+        );
+        for unit in &mut units {
+            if let FrozenUnit::Error(Error {
+                name,
+                imported_from: Some(from),
+                ..
+            }) = unit
+            {
+                if !scope.exists(name) {
+                    from.clear();
+                }
+            }
         }
-        if let Ok(Resolved {
-            target: Some((namespace, real)),
-            ..
-        }) = self.scope(doc).resolve(name)
-        {
-            let index = self
-                .project
-                .docs
-                .iter()
-                .position(|d| d.namespace == namespace)?;
-            return Some((index, real));
-        }
-        let bare = name.rsplit("::").next()?;
-        let target = self
-            .project
-            .resolve_wide(doc, bare, Namespace::Declaration)?;
-        let real = self.project.symbol(&target)?.name.clone();
-        Some((target.doc, real))
+        units.insert(0, FrozenUnit::Namespace(doc.namespace.join("::")));
+        units
     }
 
-    /// The schema whose namespace is `name`'s qualifier, when it declares it:
-    /// the way a frozen qualified type is read.
-    fn by_path(&self, name: &str) -> Option<(usize, String)> {
-        let (qualifier, bare) = name.rsplit_once("::")?;
-        let parts: Vec<String> = qualifier.split("::").map(String::from).collect();
+    /// What the names in the units of `docs[doc]` mean, as a build looks them
+    /// up.
+    pub fn imports(&self, doc: usize) -> ProjectImports<'_> {
+        let doc = &self.project.docs[doc];
+        ProjectImports::new(&doc.document.0, &doc.namespace, &self.context)
+    }
+
+    /// The other schema (an index into the project's files) that declares what
+    /// `name`, as a unit of `docs[doc]` holds it, names, and its name there.
+    pub fn declaration(&self, doc: usize, name: &str) -> Option<(usize, String)> {
+        let (schema, declared) = self.scope(doc).frozen_elsewhere(name)?;
+        let namespace = &schema.borrow().namespace;
         let index = self
             .project
             .docs
             .iter()
-            .position(|d| d.namespace == parts)?;
-        importable_names(&self.project.docs[index])
-            .contains(bare)
-            .then(|| (index, bare.to_string()))
+            .position(|d| d.namespace == *namespace)?;
+        Some((index, declared))
     }
 
-    /// Whether `name`, a qualified type as a unit holds it, is a path to a
-    /// declaration the project holds (core's `ImportLookup::reaches`): in a
-    /// schema that doesn't parse right now, taken as declared.
-    pub fn reaches(&self, name: &str) -> bool {
-        if self.by_path(name).is_some() {
-            return true;
-        }
-        let Some((qualifier, _)) = name.rsplit_once("::") else {
-            return false;
-        };
-        self.project
-            .unparsed
-            .iter()
-            .any(|namespace| namespace.join("::") == qualifier)
-    }
-
-    /// `units` of `docs[doc]` with every qualified type named by its path from
-    /// the package's root, as core's compiler freezes it.
-    pub fn freeze(&self, doc: usize, units: &mut [FrozenUnit]) {
-        let scope = self.scope(doc);
-        for unit in units {
-            unit.for_each_type_mut(&mut |ty| {
-                *ty = ty.map_named(&mut |name| scope.frozen(name).map(TypeRef::Named));
-            });
-        }
+    /// Whether `name`, a qualified name as a unit holds it, is in a schema that
+    /// doesn't parse right now: taken as declared.
+    pub fn in_unparsed(&self, name: &str) -> bool {
+        name.rsplit_once("::").is_some_and(|(qualifier, _)| {
+            self.project
+                .unparsed
+                .iter()
+                .any(|namespace| namespace.join("::") == qualifier)
+        })
     }
 
     /// The errors core's [`check_references`] reports for `docs[doc]`: a name
@@ -246,6 +244,7 @@ pub(crate) fn is_namespace(project: &Project, namespace: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use comline_core::schema::ir::validation::ImportLookup;
     use lsp_types::Url;
 
     fn files(list: &[(&str, &str)]) -> Vec<(Url, String)> {
@@ -354,9 +353,10 @@ mod tests {
             names.scope(doc).frozen("b::Invoice").as_deref(),
             Some("billing::api::Invoice")
         );
-        assert!(names.reaches("billing::api::Invoice"));
-        assert!(!names.reaches("billing::api::Nope"));
-        assert!(!names.reaches("billing::Invoice"));
+        let imports = names.imports(doc);
+        assert!(imports.reaches("billing::api::Invoice"));
+        assert!(!imports.reaches("billing::api::Nope"));
+        assert!(!imports.reaches("billing::Invoice"));
     }
 
     #[test]
