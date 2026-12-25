@@ -1,14 +1,28 @@
 // Integration tests for the LSP server
 
-mod fixtures;
-
 use comline_language_server::document::DocumentStore;
 use lsp_types::*;
+
+/// Create a simple test document
+fn create_test_document() -> (Url, String) {
+    let url = Url::parse("file:///test.ids").unwrap();
+    let content = r#"struct User {
+    name: string
+    age: i32
+}
+
+enum UserRole {
+    Admin
+    User
+}
+"#;
+    (url, content.to_string())
+}
 
 #[test]
 fn test_document_store() {
     let store = DocumentStore::new();
-    let (url, content) = fixtures::create_test_document();
+    let (url, content) = create_test_document();
 
     // Insert document
     store.insert(url.clone(), 1, content.clone());
@@ -52,7 +66,7 @@ fn test_position_conversion() {
 fn test_parser_basic() {
     use comline_language_server::parser;
 
-    let (_, content) = fixtures::create_test_document();
+    let (_, content) = create_test_document();
     let result = parser::parse(&content);
 
     assert!(result.is_ok());
