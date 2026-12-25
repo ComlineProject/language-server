@@ -183,6 +183,94 @@ struct Request {
         assert!(!is_identifier("Type Name"));
     }
 
+    /// `files` (name, text) after renaming, and what is reported in them then.
+    fn renamed(files: &[(&str, &str)], old: &str, new: &str) -> (Vec<String>, Vec<String>) {
+        let mut files: Vec<(Url, String)> = files
+            .iter()
+            .map(|(name, text)| {
+                let uri = Url::parse(&format!("file:///pkg/{name}")).unwrap();
+                (uri, text.to_string())
+            })
+            .collect();
+        let (uri, text) = files[0].clone();
+        let at = crate::util::offset_to_position(&text, text.find(old).unwrap());
+        let edit = rename_symbol_with_project(&text, &uri, at, new, &files[1..]).unwrap();
+
+        for (uri, mut edits) in edit.changes.unwrap() {
+            edits.sort_by_key(|e| std::cmp::Reverse((e.range.start.line, e.range.start.character)));
+            let (_, text) = files.iter_mut().find(|(other, _)| *other == uri).unwrap();
+            for edit in edits {
+                *text = crate::test_support::apply_edit(text, &edit);
+            }
+        }
+        let project = Project::new(&files);
+        let reported = (0..project.docs.len())
+            .flat_map(|doc| crate::test_support::project_diagnostics(&project, doc))
+            .map(|d| d.message)
+            .collect();
+        (files.into_iter().map(|(_, text)| text).collect(), reported)
+    }
+
+    /// However a name is brought in, and whatever it is written for.
+    #[test]
+    fn every_use_of_a_name_is_renamed_with_it() {
+        const COMMON: &str = "const LIMIT: u32 = 8\n\nvalidator Max for string {\n    most: u32\n    \
+                              validate {\n        assert(value.length <= params.most, \"long\")\n    }\n}\n\n\
+                              error Failed {\n    message = \"failed\"\n}\n\nstruct Doc {\n    id: u32\n}\n";
+        const MANIFEST: &str = "congregation app\nspecification_version = 1\n";
+        for (header, at) in [
+            ("use package::common::{LIMIT, Max, Failed, Doc}\n\n", ""),
+            ("use package::common::*\n\n", ""),
+            ("use package::common\n\n", "common::"),
+            ("use package::common as c\n\n", "c::"),
+            ("", "package::common::"),
+        ] {
+            let api = format!(
+                "{header}struct Page {{\n    @validators = [{at}Max(most = {at}LIMIT)]\n    \
+                 title: char[max {at}LIMIT]\n    size: u32 = {at}LIMIT\n}}\n\n\
+                 protocol Api {{\n    function read(doc: {at}Doc) -> {at}Doc ! {at}Failed;\n}}\n"
+            );
+            for name in ["LIMIT", "Max", "Failed", "Doc"] {
+                let files = [
+                    ("src/common.ids", COMMON),
+                    ("src/api.ids", api.as_str()),
+                    ("config.idp", MANIFEST),
+                ];
+                let (texts, reported) = renamed(&files, name, "Other");
+                assert_eq!(reported, Vec::<String>::new(), "{name} in {header:?}");
+                assert!(!texts[1].contains(name), "{name} in {}", texts[1]);
+            }
+        }
+    }
+
+    #[test]
+    fn renaming_a_settings_preset_renames_its_uses() {
+        let source = "settings Test {\n    validators.allowed = true\n}\n\n\
+                      struct Test {\n    id: u32\n}\n\n\
+                      @settings = Test\nstruct Holder {\n    t: Test\n}\n";
+        let (texts, reported) = renamed(&[("src/a.ids", source)], "Test", "Relaxed");
+        assert_eq!(reported, Vec::<String>::new());
+        assert_eq!(
+            texts[0],
+            source
+                .replace("settings Test", "settings Relaxed")
+                .replace("@settings = Test", "@settings = Relaxed")
+        );
+    }
+
+    #[test]
+    fn a_variant_is_not_the_constant_of_its_name() {
+        let source = "const Active: u32 = 1\n\nenum Status {\n    Active\n    Gone\n}\n\n\
+                      struct S {\n    status: Status = Active\n    count: u32 = Active\n}\n";
+        let (texts, _) = renamed(&[("src/a.ids", source)], "Active", "ONE");
+        assert_eq!(
+            texts[0],
+            source
+                .replace("const Active", "const ONE")
+                .replace("u32 = Active", "u32 = ONE")
+        );
+    }
+
     fn edits_by_file(edit: WorkspaceEdit) -> Vec<(String, u32, u32)> {
         let mut out: Vec<_> = edit
             .changes

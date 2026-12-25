@@ -194,6 +194,14 @@ pub fn namespace_at(source: &str, offset: usize) -> Namespace {
     }
 }
 
+/// Where `source` names its settings preset `name`: in each `@settings = name`.
+pub fn preset_uses(source: &str, name: &str) -> Vec<usize> {
+    word_occurrences(&code_only(source), name)
+        .into_iter()
+        .filter(|&offset| namespace_at(source, offset) == Namespace::SettingsPreset)
+        .collect()
+}
+
 /// Build symbol table from parsed AST
 pub fn build_symbol_table(document: &Document, uri: &Url, source: &str) -> SymbolTable {
     let mut table = SymbolTable::new();
