@@ -219,6 +219,25 @@ struct Request {
     }
 
     #[test]
+    fn test_rename_beside_characters_of_several_bytes() {
+        // `é` is one character in two bytes, the emoji two in four. A word
+        // right after either used to panic.
+        let source = "// é😀User\nstruct User {\n    u: /* é😀 */ User\n}\n";
+        let uri = Url::parse("file:///test.ids").unwrap();
+
+        let range =
+            prepare_rename_with_project::<(Url, String)>(source, &uri, Position::new(0, 6), &[])
+                .unwrap();
+        assert_eq!((range.start.character, range.end.character), (6, 10));
+
+        let edit = rename_symbol(source, &uri, Position::new(0, 6), "Person").unwrap();
+        assert_eq!(
+            edits_by_file(edit),
+            vec![("test.ids".into(), 1, 7), ("test.ids".into(), 2, 17)]
+        );
+    }
+
+    #[test]
     fn test_rename_across_files_updates_use_lines_and_keeps_aliases() {
         let types_source = "struct Message {\n    text: string\n}\n";
         let chat_source = "use package::types::Message\n\nstruct S {\n    m: Message\n}\n";

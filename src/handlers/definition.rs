@@ -171,6 +171,27 @@ struct User {
         assert!(result.is_none());
     }
 
+    #[test]
+    fn a_word_after_a_character_of_several_bytes_goes_to_its_declaration() {
+        // Its start was looked for a byte at a time, into the middle of the
+        // `—`, which panicked.
+        let source = "// see —User\nstruct User {\n    id: u64\n}\n";
+        let uri = Url::parse("file:///test.ids").unwrap();
+
+        let location = scalar(find_definition(source, &uri, Position::new(0, 8)));
+        assert_eq!(location.range.start, Position::new(1, 7));
+    }
+
+    #[test]
+    fn a_file_with_crlf_line_ends_has_its_definitions_where_they_are() {
+        let source = "struct User {\r\n    id: u64\r\n}\r\n\r\nstruct S {\r\n    u: User\r\n}\r\n";
+        let uri = Url::parse("file:///test.ids").unwrap();
+
+        let location = scalar(find_definition(source, &uri, Position::new(5, 8)));
+        assert_eq!(location.range.start, Position::new(0, 7));
+        assert_eq!(location.range.end, Position::new(0, 11));
+    }
+
     fn scalar(result: Option<GotoDefinitionResponse>) -> lsp_types::Location {
         match result.expect("should resolve a definition") {
             GotoDefinitionResponse::Scalar(location) => location,

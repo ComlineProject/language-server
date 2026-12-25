@@ -24,7 +24,7 @@ use crate::analysis::source::ProjectSource;
 use crate::analysis::symbols;
 use crate::handlers::completion::use_path;
 use crate::parser;
-use crate::util::{byte_range_to_lsp_range, is_ident_char, is_identifier};
+use crate::util::{byte_range_to_lsp_range, segments_before, word_start};
 
 /// The path written before the word being typed in a type position.
 #[derive(Debug, PartialEq)]
@@ -35,37 +35,17 @@ pub(super) struct TypePath {
     pub partial_start: usize,
 }
 
-/// Where the word ending at `offset` starts.
-pub(super) fn word_start(source: &str, offset: usize) -> usize {
-    source[..offset]
-        .char_indices()
-        .rev()
-        .take_while(|(_, c)| is_ident_char(*c))
-        .last()
-        .map_or(offset, |(i, _)| i)
-}
-
 /// The path before the word being typed at `offset`, when there is one:
 /// `types::` and `types::Us` both say `["types"]`. `None` where the word has no
 /// `::` in front of it.
 pub(super) fn path_before(source: &str, offset: usize) -> Option<TypePath> {
     let partial_start = word_start(source, offset);
-    let mut segments = vec![];
-    let mut rest = &source[..partial_start];
-    while let Some(before) = rest.strip_suffix("::") {
-        let start = before
-            .char_indices()
-            .rev()
-            .find(|(_, c)| !is_ident_char(*c))
-            .map_or(0, |(i, c)| i + c.len_utf8());
-        let segment = &before[start..];
-        if !is_identifier(segment) {
-            return None;
-        }
-        segments.insert(0, segment.to_string());
-        rest = &before[..start];
+    let (segments, start) = segments_before(source, partial_start);
+    // A `::` after something else (`u8[]::`) is no path.
+    if segments.is_empty() || source[..start].ends_with("::") {
+        return None;
     }
-    (!segments.is_empty()).then_some(TypePath {
+    Some(TypePath {
         segments,
         partial_start,
     })
