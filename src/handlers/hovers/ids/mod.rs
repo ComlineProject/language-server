@@ -4,29 +4,30 @@
 mod tests;
 
 use crate::analysis::connections;
-use crate::analysis::imports::{self, ResolvedUse};
 use crate::analysis::modules::{self, Module};
 use crate::analysis::names::Names;
 use crate::analysis::project::Project;
 use crate::analysis::source::{self, ProjectSource};
-use crate::analysis::symbols;
+use crate::analysis::symbols::Symbol;
 use crate::handlers::annotation_hover::AnnotationHover;
 use crate::handlers::{code, hover, recognized_keys};
-use crate::parser;
 use crate::util::{byte_range_to_lsp_range, in_comment_or_string, position_to_offset, word_range_at};
 
+use comline_core::package::config::ir::frozen::wire_format;
 use comline_core::schema::idl::annotations;
 use comline_core::schema::idl::grammar::{
-    ArraySize, Declaration, Document, Expression, Field, Setting, Settings, SizeValue, Struct,
-    TypeAlias, Type,
+    ArraySize, Declaration, Document, Expression, Field, Setting, Settings, SizeValue, Type,
 };
 use comline_core::schema::idl::module_docs::summary;
-use comline_core::schema::idl::size::{self, Range, SizeLookup, SizeTarget, Sizes};
 use comline_core::schema::idl::vocabulary;
-use comline_core::schema::ir::compiler::import_resolver::ResolvedImport;
 use comline_core::wire::{official, WireKind};
 use comline_core::schema::ir::compiler::interpreter::incremental::IncrementalInterpreter;
 use comline_core::schema::ir::compiler::Compile;
+use comline_core::schema::ir::frozen::types::TypeRef;
+use comline_core::schema::ir::frozen::unit::FrozenUnit;
+use comline_core::schema::ir::frozen::unit_items;
+use comline_core::schema::ir::resolve::{Found, Resolver};
+use comline_core::schema::ir::size::{self, Range, Sizes};
 use comline_core::settings::catalog;
 use comline_core::settings::effective::{
     effective_declaration_settings, effective_schema_settings, schema_settings,
@@ -57,10 +58,12 @@ pub fn get_hover_info_with_project<S: ProjectSource>(
         return None;
     }
 
+    let project = Project::with_active(uri, source, other_files);
+
     // A segment of a `::` path (`std`, `validators` in `use std::validators::X`):
     // the module it names. Only needs the text, so it works while the rest of
     // the file doesn't parse.
-    if let Some(hover) = module_hover(source, uri, offset, other_files) {
+    if let Some(hover) = module_hover(source, uri, offset, &project) {
         return Some(hover);
     }
 
@@ -76,7 +79,8 @@ pub fn get_hover_info_with_project<S: ProjectSource>(
         }
     }
 
-    let document = parser::parse_document(source)?;
+    let active = project.index_of(uri)?;
+    let document = &*project.docs[active].document;
 
     // Cursor is literally inside a `settings { ... }` block's own text
     // (named or unnamed) — checked directly by span, not through the
@@ -85,11 +89,11 @@ pub fn get_hover_info_with_project<S: ProjectSource>(
     // Ahead of the word and `@` annotation lookups.
     // This only needs `other_files` directly (for the manifest's package-
     // level settings), not any parsed sibling `Document`.
-    if let Some(settings) = settings_block_at(&document, offset) {
+    if let Some(settings) = settings_block_at(document, offset) {
         return Some(create_settings_hover(
             settings,
             offset,
-            &document,
+            document,
             other_files,
         ));
     }
@@ -110,178 +114,132 @@ pub fn get_hover_info_with_project<S: ProjectSource>(
         });
     }
 
-    // Parse every sibling file once, up front, and keep them all alive for
-    // the rest of this call — not just whichever one happens to match the
-    // hovered word. A struct's fields can reference types declared in other
-    // files, so size computation needs every file in scope, not just the
-    // document the matched symbol itself lives in.
-    // Each with the namespace it's seen under - a dependency's file can't
-    // say by its path (see `analysis::source`). The package manifest isn't
-    // a schema.
-    let mut parsed: Vec<(Sibling, Origin)> = other_files
-        .iter()
-        .filter(|file| !source::is_manifest(file.uri()))
-        .filter_map(|file| {
-            let document = parser::parse_document(file.text())?;
-            let namespace = file
-                .namespace()
-                .map(<[String]>::to_vec)
-                .unwrap_or_else(|| imports::namespace_of(file.uri()));
-            Some(((file.uri(), file.text(), document), namespace))
-        })
-        .collect();
-
-    // Only the files this one's `use`s, and the type paths it writes, reach -
-    // and the files *theirs* reach, since a struct's size follows its fields
-    // into wherever they are imported from. A file nothing reaches isn't in
-    // scope here, so nothing in it is either: not for the hover, not for a size
-    // estimate.
-    let project = Project::with_active(uri, source, other_files);
-    let names = Names::of(&project);
-    let own_namespace = imports::namespace_of(uri);
-    let mut own_imports = imports::resolved_imports(&document, &own_namespace);
-    own_imports.extend(written_reach(&project, &names, &own_namespace));
-    let mut reached = vec![false; parsed.len()];
-    let mut pending = vec![imports::resolved_imports(&document, &own_namespace)];
-    pending.push(written_reach(&project, &names, &own_namespace));
-    while let Some(uses) = pending.pop() {
-        for (i, ((_, _, sibling), namespace)) in parsed.iter().enumerate() {
-            if !reached[i] && imports_reach(&uses, namespace) {
-                reached[i] = true;
-                pending.push(imports::resolved_imports(sibling, namespace));
-                pending.push(written_reach(&project, &names, namespace));
-            }
-        }
-    }
-    let mut reached = reached.into_iter();
-    parsed.retain(|_| reached.next().unwrap_or(false));
-
-    // `others` feeds `HoverSizeLookup` too (below) — put the siblings this
-    // file imports from directly first (stable, so relative order within
-    // each group is otherwise unchanged), so a name collision with a file
-    // only reached through another's `use` resolves to the nearer one.
-    parsed.sort_by_key(|(_, namespace)| !imports_reach(&own_imports, namespace));
-    let (other_docs, _): (Vec<Sibling>, Vec<Origin>) = parsed.into_iter().unzip();
-
-    let lookup = HoverSizeLookup {
-        local: &document,
-        others: &other_docs,
-        formats: size_formats(&package_format(other_files)),
-    };
-
-    let symbol_table = symbols::build_symbol_table(&document, uri, source);
-
-    // The declaration the cursor sits on, by position.
-    //
-    // By name alone, a file declaring `struct Test` beside a
-    // `settings Test` answered both with whichever the symbol table had
-    // kept - so hovering the struct showed the settings block.
-    if let Some(symbol) = symbol_table.at_offset(offset) {
-        return Some(create_symbol_hover(symbol, &document, &lookup));
+    // The declaration the cursor sits on, or the one the name there refers to:
+    // whatever the file's own scope names there (core#290) - a declaration of
+    // this file, a name a `use` brought in (through its `as` alias too: the
+    // declaration's own name is what's shown), a path through a namespace it
+    // brought in (`types::User`, `b::Invoice`, `billing::api::Invoice`), or a
+    // full path from a root (`package::types::User`, `std::http::Request`).
+    // Resolved in whatever namespace its position allows, as go-to-definition
+    // does.
+    let target = project.target_at_cursor(active, source, offset);
+    let declared = target.and_then(|t| Some((t.doc, project.symbol(&t)?)));
+    if let Some((doc, symbol)) = declared {
+        let schemas = Names::of(&project).sized_from(doc);
+        return Some(create_symbol_hover(
+            symbol,
+            &project.docs[doc].document,
+            &WireSizes::new(&schemas, &project),
+        ));
     }
 
-    // A reference: whatever the file's own scope names there (core#290) - a
-    // declaration of this file, a name a `use` brought in (through its `as`
-    // alias too: the declaration's own name is what's shown), a path through a
-    // namespace it brought in (`types::User`, `b::Invoice`,
-    // `billing::api::Invoice`), or a full path from a root
-    // (`package::types::User`, `std::http::Request`). Resolved in whatever
-    // namespace its position allows, as go-to-definition does.
-    let target = project
-        .index_of(uri)
-        .and_then(|active| project.target_at_cursor(active, source, offset));
-    if let Some(target) = target {
-        if let Some(symbol) = project.symbol(&target) {
-            return Some(create_symbol_hover(
-                symbol,
-                &project.docs[target.doc].document,
-                &lookup,
-            ));
-        }
+    // A primitive type.
+    if let Some(primitive) = vocabulary::primitive(word) {
+        return Some(create_type_hover(word, primitive.description));
     }
 
-    // Check if it's a type reference
-    if let Some(type_info) = find_type_at_position(&document, word) {
-        return Some(create_type_hover(word, type_info));
-    }
-
-    // Check if it's a field reference
-    if let Some(field_info) = find_field_info(&document, word, offset, &lookup) {
-        return Some(create_field_hover(&field_info));
-    }
-
-    None
-}
-
-/// The schemas the file seen under `namespace` writes a type path into, as
-/// `use`s of them: a full path needs no `use`, and a size follows it.
-fn written_reach(project: &Project, names: &Names, namespace: &[String]) -> Vec<ResolvedUse> {
-    let Some(doc) = project.docs.iter().position(|d| d.namespace == namespace) else {
-        return vec![];
-    };
-    names
-        .written_namespaces(doc)
-        .into_iter()
-        .map(|absolute_namespace| ResolvedUse {
-            resolved: ResolvedImport {
-                absolute_namespace,
-                symbols: vec![],
-            },
-            alias: None,
-            span: (0, 0),
-        })
-        .collect()
-}
-
-/// Whether one of `uses` points into the file seen under `namespace`.
-fn imports_reach(uses: &[imports::ResolvedUse], namespace: &[String]) -> bool {
-    !namespace.is_empty()
-        && uses
+    // The name of a field, of a struct or an error.
+    let symbols = project.docs[active].symbols.all_symbols();
+    let (container, index) = symbols.iter().find_map(|symbol| {
+        let on_name = |(start, end): (usize, usize)| start <= offset && offset <= end;
+        let index = symbol
+            .children
             .iter()
-            .any(|u| u.resolved.absolute_namespace.starts_with(namespace))
+            .position(|member| on_name(member.name_span))?;
+        Some((symbol, index))
+    })?;
+    let schemas = Names::of(&project).sized_from(active);
+    create_field_hover(
+        container,
+        index,
+        document,
+        &WireSizes::new(&schemas, &project),
+    )
 }
 
-/// A parsed sibling file: its URI, text and tree.
-type Sibling<'a> = (&'a Url, &'a str, Document);
+/// A range in each format that has one, by the format's name.
+type Ranges = Vec<(&'static str, Range)>;
 
-/// Where a sibling sits: the namespace it's seen under.
-type Origin = Vec<String>;
-
-/// Resolves a bare type name to its declaration across the active document
-/// plus the files its `use`s reach: local document first, then `others` in
-/// order — directly imported siblings first (see the call site that builds
-/// `others`). A name nothing imports stays unresolved, and a type that
-/// names it has no size. Backs [`size::range_of_type`] /
-/// [`size::range_of_struct`] for the size block in [`create_symbol_hover`],
-/// and carries the formats those sizes are shown in.
-struct HoverSizeLookup<'a> {
-    local: &'a Document,
-    others: &'a [Sibling<'a>],
+/// The bytes the types of a schema take on the wire, as a build works them
+/// out: from the compiled schemas, a name in them being what core takes it for.
+struct WireSizes<'a> {
+    /// The schema's units: the first of those the names are looked up in.
+    units: &'a [FrozenUnit],
+    names: Resolver<'a>,
     formats: Vec<SizeFormat>,
 }
 
-impl HoverSizeLookup<'_> {
-    /// The documents a name is searched in, in order: local, then `others`.
-    fn documents(&self) -> impl Iterator<Item = &Document> {
-        std::iter::once(self.local).chain(self.others.iter().map(|(_, _, doc)| doc))
+impl<'a> WireSizes<'a> {
+    /// Of the first of `schemas` (see [`Names::sized_from`]), in the formats
+    /// `project`'s hovers show.
+    fn new(schemas: &'a [Vec<FrozenUnit>], project: &Project) -> Self {
+        let own_format = project
+            .config
+            .as_deref()
+            .map_or(annotations::DEFAULT_FORMAT, wire_format);
+        let packages = project.docs.iter().filter_map(|doc| doc.dependency);
+        Self {
+            units: &schemas[0],
+            names: Resolver::new(schemas.iter().map(Vec::as_slice), packages),
+            formats: size_formats(own_format),
+        }
     }
 
-    /// Follow a type through any `type` alias chain it starts as, to the
-    /// final non-alias type - same search order as `resolve`, for the same
-    /// reason (a chain can cross files). A small depth cap guards against a
-    /// cyclic alias that somehow reached hover without going through
-    /// `core`'s own cycle check.
-    fn resolve_alias_chain(&self, ty: &Type) -> Type {
-        let mut current = ty.clone();
-        for _ in 0..16 {
-            let Type::Named(id) = &current else { break };
-            let name = id.to_string();
-            match self.documents().find_map(|doc| type_alias_named(doc, &name)) {
-                Some(t) => current = t.target_type().clone(),
-                None => break,
-            }
+    /// What the declaration at `span` compiled to, where that has a size or
+    /// stands for a type.
+    fn unit(&self, span: (usize, usize)) -> Option<&'a FrozenUnit> {
+        self.units.iter().find(|unit| match unit {
+            FrozenUnit::Struct(unit_items::Struct { span: at, .. })
+            | FrozenUnit::Enum(unit_items::Enum { span: at, .. })
+            | FrozenUnit::Constant(unit_items::Constant { span: at, .. })
+            | FrozenUnit::TypeAlias(unit_items::TypeAlias { span: at, .. }) => *at == span,
+            FrozenUnit::Error(unit_items::Error { span: at, .. }) => *at == Some(span),
+            _ => false,
+        })
+    }
+
+    /// What a value of `ty` takes, written in the schema.
+    fn of(&self, ty: &TypeRef) -> Ranges {
+        self.in_each_format(|rules| size::range(ty, rules, &self.names, 0))
+    }
+
+    /// What `field` takes in a format: its type, or absent where it's optional.
+    fn of_field(&self, field: &unit_items::Field, rules: &Sizes) -> Option<Range> {
+        if field.optional {
+            size::range_optional(&field.ty, rules, &self.names, 0)
+        } else {
+            size::range(&field.ty, rules, &self.names, 0)
         }
-        current
+    }
+
+    /// `range_of` each format, those it has none in left out.
+    fn in_each_format(&self, range_of: impl Fn(&Sizes) -> Option<Range>) -> Ranges {
+        self.formats
+            .iter()
+            .filter_map(|format| Some((format.name, range_of(format.rules)?)))
+            .collect()
+    }
+
+    /// The type `ty` stands for in the end, past every `type` alias, also one
+    /// of another schema's.
+    fn past_aliases(&self, mut ty: &'a TypeRef) -> &'a TypeRef {
+        let mut schema = 0;
+        // Not without end: aliases can be written to lead to each other.
+        for _ in 0..16 {
+            let TypeRef::Named(name) = ty else { break };
+            let Ok(found) = self.names.resolve(schema, name) else {
+                break;
+            };
+            let Found {
+                unit: FrozenUnit::TypeAlias(alias),
+                ..
+            } = found
+            else {
+                break;
+            };
+            (ty, schema) = (&alias.target, found.schema);
+        }
+        ty
     }
 }
 
@@ -315,54 +273,6 @@ fn size_formats(own: &str) -> Vec<SizeFormat> {
         .collect()
 }
 
-/// The `wire.format` the package's `config.idp` states, else core's default.
-fn package_format<S: ProjectSource>(other_files: &[S]) -> String {
-    source::own_manifest(other_files)
-        .map(|manifest| source::declared_wire(manifest.text()).format)
-        .unwrap_or_else(|| annotations::DEFAULT_FORMAT.to_string())
-}
-
-impl SizeLookup for HoverSizeLookup<'_> {
-    fn resolve(&self, bare_name: &str) -> Option<SizeTarget<'_>> {
-        self.documents().find_map(|doc| {
-            doc.0.iter().find_map(|decl| match &**decl {
-                Declaration::Struct(s) if s.name() == bare_name => Some(SizeTarget::Struct(s)),
-                Declaration::Enum(e) if e.name() == bare_name => Some(SizeTarget::Enum(e)),
-                Declaration::TypeAlias(t) if t.name() == bare_name => {
-                    Some(SizeTarget::Alias(t.target_type()))
-                }
-                _ => None,
-            })
-        })
-    }
-}
-
-/// The `type` alias `doc` declares under `name`.
-fn type_alias_named<'a>(doc: &'a Document, name: &str) -> Option<&'a TypeAlias> {
-    doc.0.iter().find_map(|decl| match &**decl {
-        Declaration::TypeAlias(t) if t.name() == name => Some(t),
-        _ => None,
-    })
-}
-
-/// No constant has a value here: a size that names one has none.
-fn no_constants(_: &str) -> Option<u64> {
-    None
-}
-
-/// What `range_of` makes of each of the lookup's formats, the formats it
-/// can't size left out.
-fn ranges_by_format(
-    lookup: &HoverSizeLookup,
-    range_of: impl Fn(&Sizes) -> Option<Range>,
-) -> Vec<(&'static str, Range)> {
-    lookup
-        .formats
-        .iter()
-        .filter_map(|format| Some((format.name, range_of(format.rules)?)))
-        .collect()
-}
-
 /// A range as bytes: `8 B`, `9–137 B`, `9 B–unbounded` where
 /// nothing bounds it, `9 B, at most 137 B` where the maximum is only a bound.
 fn render_range(range: Range) -> String {
@@ -383,44 +293,51 @@ fn render_format_ranges(ranges: &[(&str, Range)]) -> String {
         .join("\n")
 }
 
-/// The size block of a hover: `**Wire size**` and a line per format; `None`
-/// where no format can size it.
-fn render_size_block(ranges: &[(&str, Range)]) -> Option<String> {
-    (!ranges.is_empty()).then(|| format!("**Wire size**\n\n{}", render_format_ranges(ranges)))
-}
+/// A declaration's size block: `**Wire size**` and its total in each format,
+/// then for a struct a per-field breakdown in the first (the package's own),
+/// one field per line, prefixed with its wire index - the position
+/// `comline-rust`'s positional (array-form) MsgPack encoding actually keys on,
+/// and the number the append-only field discipline (see Versioning rules)
+/// protects. `- #0 name: 8 B` / `- #1 name: 1 B–unbounded`; a field with no
+/// size in that format is listed without one.
+fn render_size_block(unit: &FrozenUnit, sizes: &WireSizes) -> Option<String> {
+    let (total, fields) = match unit {
+        FrozenUnit::Struct(unit_items::Struct { name, fields, .. }) => {
+            (sizes.of(&TypeRef::Named(name.clone())), fields.as_slice())
+        }
+        FrozenUnit::Enum(unit_items::Enum { name, .. }) => {
+            (sizes.of(&TypeRef::Named(name.clone())), &[][..])
+        }
+        FrozenUnit::Constant(unit_items::Constant { ty, .. }) => (sizes.of(ty), &[][..]),
+        _ => return None,
+    };
 
-/// A struct's size block: its total in each format, then a per-field
-/// breakdown in the first (the package's own), one field per line,
-/// prefixed with its wire index - the position `comline-rust`'s positional
-/// (array-form) MsgPack encoding actually keys on, and the number the
-/// append-only field discipline (see Versioning rules) protects.
-/// `- #0 name: 8 B` / `- #1 name: 1 B–unbounded`; a field with no size
-/// in that format is listed without one.
-fn render_struct_size_block(s: &Struct, lookup: &HoverSizeLookup) -> Option<String> {
-    let totals = ranges_by_format(lookup, |rules| {
-        size::range_of_struct(s, rules, lookup, &no_constants)
-    });
-
-    let fields = render_field_sizes(s, lookup);
-    let parts: Vec<String> = render_size_block(&totals)
-        .into_iter()
-        .chain((!fields.is_empty()).then_some(fields))
-        .collect();
+    let mut parts = vec![];
+    if !total.is_empty() {
+        parts.push(format!("**Wire size**\n\n{}", render_format_ranges(&total)));
+    }
+    if !fields.is_empty() {
+        parts.push(render_field_sizes(fields, sizes));
+    }
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
-fn render_field_sizes(s: &Struct, lookup: &HoverSizeLookup) -> String {
-    let own = lookup.formats.first();
+fn render_field_sizes(fields: &[FrozenUnit], sizes: &WireSizes) -> String {
+    let own = sizes.formats.first();
 
-    s.fields()
+    fields
         .iter()
+        .filter_map(|unit| match unit {
+            FrozenUnit::Field(field) => Some(field),
+            _ => None,
+        })
         .enumerate()
-        .map(|(index, f)| {
+        .map(|(index, field)| {
             let size = own
-                .and_then(|format| size::range_of_field(f, format.rules, lookup, &no_constants))
+                .and_then(|format| sizes.of_field(field, format.rules))
                 .map(|range| format!(": {}", render_range(range)))
                 .unwrap_or_default();
-            format!("- #{index} {}{size}", f.name())
+            format!("- #{index} {}{size}", field.name)
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -438,16 +355,10 @@ const LISTED: usize = 20;
 /// `None` when the cursor isn't on such a segment, when it's in a comment or
 /// string, and for a last segment that names a declaration (`StringBounds`):
 /// that's the declaration's hover.
-fn module_hover<S: ProjectSource>(
-    source: &str,
-    uri: &Url,
-    offset: usize,
-    other_files: &[S],
-) -> Option<Hover> {
-    let project = Project::with_active(uri, source, other_files);
-    let (namespace, range) = modules::path_module_at(source, uri, offset, &project)?;
+fn module_hover(source: &str, uri: &Url, offset: usize, project: &Project) -> Option<Hover> {
+    let (namespace, range) = modules::path_module_at(source, uri, offset, project)?;
 
-    let module = modules::module(&project, &namespace)?;
+    let module = modules::module(project, &namespace)?;
     Some(Hover {
         contents: HoverContents::Array(module_contents(&module)),
         range: Some(byte_range_to_lsp_range(source, range.0, range.1)),
@@ -520,22 +431,17 @@ fn entries_list(heading: &str, entries: &[(String, Option<&str>)]) -> String {
 /// Create hover for a symbol (struct, enum, protocol, const, ...), from its
 /// declaration in `document` - found by span, so a `struct Test` beside a
 /// `settings Test` can't answer for the other.
-fn create_symbol_hover(
-    symbol: &symbols::Symbol,
-    document: &Document,
-    lookup: &HoverSizeLookup,
-) -> Hover {
+fn create_symbol_hover(symbol: &Symbol, document: &Document, sizes: &WireSizes) -> Hover {
     let name = &symbol.name;
     let declaration = document.0.iter().find(|d| d.span == symbol.decl_span);
+    let unit = sizes.unit(symbol.decl_span);
 
-    // Its signature, its doc-comment when present, (struct/enum/const only -
-    // where "total size" is meaningful) a wire-size estimate block, and what
-    // its children are called.
-    let (signature, doc, size_block, children) = match declaration.map(|d| &**d) {
+    // Its signature, its doc-comment when present, and what its children are
+    // called.
+    let (signature, doc, children) = match declaration.map(|d| &**d) {
         Some(Declaration::Struct(s)) => (
             block(&format!("struct {name}"), field_lines(s.fields())),
             s.docstring(),
-            render_struct_size_block(s, lookup),
             "fields",
         ),
         Some(Declaration::Enum(e)) => (
@@ -547,7 +453,6 @@ fn create_symbol_hover(
                     .collect(),
             ),
             e.docstring(),
-            render_size_block(&ranges_by_format(lookup, |rules| size::range_of_enum(e, rules))),
             "variants",
         ),
         Some(Declaration::Protocol(p)) => {
@@ -574,14 +479,15 @@ fn create_symbol_hover(
                     format!("  function {}({args}){ret}", f.name())
                 })
                 .collect();
-            (block(&format!("protocol {name}"), functions), p.docstring(), None, "functions")
+            (
+                block(&format!("protocol {name}"), functions),
+                p.docstring(),
+                "functions",
+            )
         }
         Some(Declaration::Const(c)) => (
             format!("const {}: {}", c.name(), format_type(c.type_def())),
             c.docstring(),
-            render_size_block(&ranges_by_format(lookup, |rules| {
-                size::range_of_type(&c.type_def, rules, lookup, &no_constants)
-            })),
             "",
         ),
         Some(Declaration::TypeAlias(t)) => (
@@ -599,14 +505,12 @@ fn create_symbol_hover(
                     .collect::<String>(),
                 format_type(t.target_type()),
             ),
-            alias_doc(t, lookup),
-            None,
+            alias_doc(t.docstring(), unit, sizes),
             "",
         ),
         Some(Declaration::Error(e)) => (
             block(&format!("error {name}"), field_lines(e.fields())),
             e.docstring(),
-            None,
             "fields",
         ),
         Some(Declaration::Validator(v)) => {
@@ -618,13 +522,13 @@ fn create_symbol_hover(
             (
                 format!("validator {name}({})", params.join(", ")),
                 v.docstring(),
-                None,
                 "parameters",
             )
         }
-        Some(Declaration::Settings(s)) => (settings_signature(s), s.docstring(), None, "settings"),
-        _ => (name.clone(), None, None, ""),
+        Some(Declaration::Settings(s)) => (settings_signature(s), s.docstring(), "settings"),
+        _ => (name.clone(), None, ""),
     };
+    let size_block = unit.and_then(|unit| render_size_block(unit, sizes));
 
     let mut contents = vec![code(signature)];
     contents.extend(doc.into_iter().chain(size_block).map(MarkedString::from_markdown));
@@ -642,14 +546,21 @@ fn create_symbol_hover(
 /// source, matching Rust-IDE hover-reveals-the-aliased-type behavior,
 /// without a redundant second line for the common `type X = <primitive>`
 /// case.
-fn alias_doc(t: &TypeAlias, lookup: &HoverSizeLookup) -> Option<String> {
-    let resolved = format_type(&lookup.resolve_alias_chain(t.target_type()));
-    if resolved == format_type(t.target_type()) {
-        return t.docstring();
+fn alias_doc<'a>(
+    doc: Option<String>,
+    unit: Option<&'a FrozenUnit>,
+    sizes: &WireSizes<'a>,
+) -> Option<String> {
+    let Some(FrozenUnit::TypeAlias(alias)) = unit else {
+        return doc;
+    };
+    let resolved = sizes.past_aliases(&alias.target);
+    if *resolved == alias.target {
+        return doc;
     }
     let resolves_to = format!("*resolves to* `{resolved}`");
-    Some(match t.docstring() {
-        Some(d) => format!("{d}\n\n{resolves_to}"),
+    Some(match doc {
+        Some(doc) => format!("{doc}\n\n{resolves_to}"),
         None => resolves_to,
     })
 }
@@ -663,11 +574,14 @@ fn block(head: &str, lines: Vec<String>) -> String {
 fn field_lines(fields: &[rust_sitter::Spanned<Field>]) -> Vec<String> {
     fields
         .iter()
-        .map(|f| {
-            let opt = if f.optional() { "optional " } else { "" };
-            format!("  {opt}{}: {}", f.name(), format_type(f.field_type()))
-        })
+        .map(|f| format!("  {}", field_signature(f)))
         .collect()
+}
+
+/// `optional name: type`, as written.
+fn field_signature(field: &Field) -> String {
+    let opt = if field.optional() { "optional " } else { "" };
+    format!("{opt}{}: {}", field.name(), format_type(field.field_type()))
 }
 
 /// A settings block as written, named or not.
@@ -833,58 +747,65 @@ fn create_unknown_annotation_hover(key: &str) -> Hover {
     ])
 }
 
-/// Everything a field's own hover shows, resolved at the hovered offset.
-struct FieldHoverInfo {
-    container: String,
+/// Hover for the field that is `container`'s child `index`: its signature, its
+/// docstring (if any), then a detail block with its wire index, size, and any
+/// other attributes it carries. `None` for a child that isn't a field (an
+/// enum's variant, a protocol's function).
+fn create_field_hover(
+    container: &Symbol,
     index: usize,
-    total: usize,
-    name: String,
-    type_text: String,
-    optional: bool,
-    default: Option<String>,
-    docstring: Option<String>,
-    annotations: Vec<String>,
-    /// Its range in each format that can size it.
-    size: Vec<(&'static str, Range)>,
-}
+    document: &Document,
+    sizes: &WireSizes,
+) -> Option<Hover> {
+    let declaration = document.0.iter().find(|d| d.span == container.decl_span)?;
+    let field = match &**declaration {
+        Declaration::Struct(s) => s.fields().get(index)?,
+        Declaration::Error(e) => e.fields().get(index)?,
+        _ => return None,
+    };
 
-/// Create hover for a field: signature, docstring (if any), then a detail
-/// block with its wire index, size, and any other attributes it carries.
-fn create_field_hover(info: &FieldHoverInfo) -> Hover {
-    let mut contents = vec![];
-
-    let opt = if info.optional { "optional " } else { "" };
-    let default = info
-        .default
-        .as_ref()
-        .map(|d| format!(" = {d}"))
+    let default = field
+        .default_value()
+        .map(|value| format!(" = {}", format_expression(value)))
         .unwrap_or_default();
-    contents.push(code(format!("{opt}{}: {}{default}", info.name, info.type_text)));
+    let mut contents = vec![code(format!("{}{default}", field_signature(field)))];
+    contents.extend(field.docstring().map(MarkedString::from_markdown));
 
-    if let Some(doc) = &info.docstring {
-        contents.push(MarkedString::from_markdown(doc.clone()));
-    }
-
+    let total = container.children.len();
     let mut detail = vec![format!(
-        "field **#{}** of `{}` ({} field{})",
-        info.index,
-        info.container,
-        info.total,
-        if info.total == 1 { "" } else { "s" }
+        "field **#{index}** of `{}` ({total} field{})",
+        container.name,
+        if total == 1 { "" } else { "s" }
     )];
-    if !info.size.is_empty() {
-        detail.push(format!("size:\n\n{}", render_format_ranges(&info.size)));
+    let compiled = match sizes.unit(container.decl_span) {
+        Some(FrozenUnit::Struct(s)) => s.fields.get(index),
+        Some(FrozenUnit::Error(e)) => e.fields.get(index),
+        _ => None,
+    };
+    if let Some(FrozenUnit::Field(compiled)) = compiled {
+        let ranges = sizes.in_each_format(|rules| sizes.of_field(compiled, rules));
+        if !ranges.is_empty() {
+            detail.push(format!("size:\n\n{}", render_format_ranges(&ranges)));
+        }
     }
     detail.push(format!(
         "optional: {}",
-        if info.optional { "yes" } else { "no" }
+        if field.optional() { "yes" } else { "no" }
     ));
-    if !info.annotations.is_empty() {
-        detail.push(format!("annotations: {}", info.annotations.join(", ")));
+    let annotations: Vec<String> = field
+        .annotations()
+        .iter()
+        .map(|a| match a.value() {
+            Some(v) => format!("@{}={}", a.key(), v),
+            None => format!("@{}", a.key()),
+        })
+        .collect();
+    if !annotations.is_empty() {
+        detail.push(format!("annotations: {}", annotations.join(", ")));
     }
     contents.push(MarkedString::from_markdown(detail.join("\n\n")));
 
-    hover(contents)
+    Some(hover(contents))
 }
 
 /// A size as written: `N` (exactly N) or `max N` (at most N, a bound),
@@ -927,91 +848,6 @@ fn format_type(ty: &Type) -> String {
         // Every primitive variant returned above already.
         _ => unreachable!("primitive_name_of covers every Type variant not matched here"),
     }
-}
-
-/// Find type at position
-fn find_type_at_position(document: &Document, word: &str) -> Option<&'static str> {
-    // Check if it's a primitive type — delegates to `vocabulary` so this
-    // can't list a name the grammar doesn't actually have (it used to
-    // hand-roll this match, independently of the one in `completion`
-    // that had the `i8` bug).
-    match vocabulary::primitive(word) {
-        Some(p) => Some(p.description),
-        None => {
-            // Check if it's a user-defined type
-            for decl in &document.0 {
-                match &**decl {
-                    Declaration::Struct(s) if s.name() == word => return Some("struct"),
-                    Declaration::Enum(e) if e.name() == word => return Some("enum"),
-                    Declaration::Protocol(p) if p.name() == word => return Some("protocol"),
-                    Declaration::TypeAlias(t) if t.name() == word => return Some("type alias"),
-                    _ => {}
-                }
-            }
-            None
-        }
-    }
-}
-
-/// Find the field at `offset`, if the hovered `word` names one. Matched by
-/// span, not name alone — a struct's own name-based symbol hover and the
-/// type-reference hover both run first, so this only ever sees a word that
-/// didn't resolve as a declaration or type name; disambiguating by span
-/// still matters because two different structs can each have a field with
-/// the same name. Field size can resolve a type declared in another
-/// project file, same as a struct's total size, so this takes the same
-/// `lookup` rather than searching only `document`.
-fn find_field_info(
-    document: &Document,
-    word: &str,
-    offset: usize,
-    lookup: &HoverSizeLookup,
-) -> Option<FieldHoverInfo> {
-    document.0.iter().find_map(|decl| match &**decl {
-        Declaration::Struct(s) => field_info_in(s.name(), s.fields(), word, offset, lookup),
-        Declaration::Error(e) => field_info_in(e.name(), e.fields(), word, offset, lookup),
-        _ => None,
-    })
-}
-
-/// Shared by `Struct` and `Error` — both carry a flat `Vec<Spanned<Field>>`
-/// in the same shape.
-fn field_info_in(
-    container: String,
-    fields: &[rust_sitter::Spanned<Field>],
-    word: &str,
-    offset: usize,
-    lookup: &HoverSizeLookup,
-) -> Option<FieldHoverInfo> {
-    let total = fields.len();
-    fields.iter().enumerate().find_map(|(index, spanned)| {
-        let (start, end) = spanned.span;
-        if offset < start || offset >= end || spanned.name() != word {
-            return None;
-        }
-        Some(FieldHoverInfo {
-            container: container.clone(),
-            index,
-            total,
-            name: spanned.name(),
-            type_text: format_type(spanned.field_type()),
-            optional: spanned.optional(),
-            default: spanned.default_value().map(format_expression),
-            docstring: spanned.docstring(),
-            annotations: spanned
-                .annotations()
-                .iter()
-                .map(|a| match a.value() {
-                    Some(v) => format!("@{}={}", a.key(), v),
-                    None => format!("@{}", a.key()),
-                })
-                .collect(),
-            // `optional` is the field's, so it counts for the absent value too.
-            size: ranges_by_format(lookup, |rules| {
-                size::range_of_field(spanned, rules, lookup, &no_constants)
-            }),
-        })
-    })
 }
 
 /// Render a field default / annotation-value expression back to source-like

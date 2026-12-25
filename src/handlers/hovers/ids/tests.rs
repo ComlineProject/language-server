@@ -336,9 +336,7 @@ protocol Chat {
         assert!(text.contains("struct Message"), "got: {text}");
         assert!(text.contains("text"), "got: {text}");
         assert!(text.contains("seq"), "got: {text}");
-        // `text: string` is unbounded, so the whole struct's size is too —
-        // the direct regression guard for the `other_docs`-retention
-        // restructuring that threads a cross-file SizeLookup through.
+        // `text: string` is unbounded, so the whole struct's size is too.
         assert!(text.contains("B\u{2013}unbounded"), "got: {text}");
     }
 
@@ -422,6 +420,101 @@ protocol Chat {
         let json = text.find("json@1:").expect("json line");
         let packed = text.find("comline.packed@1:").expect("packed line");
         assert!(json < packed, "got: {text}");
+    }
+
+    /// The `comline.packed@1` size the hover on `struct <name>` shows in
+    /// `source`, a schema `src/a.ids` beside `others`.
+    fn size_of(name: &str, source: &str, others: &[SourceFile]) -> String {
+        let at = source.find(&format!("struct {name} ")).unwrap() + "struct ".len();
+        let uri = Url::parse("file:///pkg/src/a.ids").unwrap();
+        let position = offset_to_position(source, at);
+        let hover = get_hover_info_with_project(source, &uri, position, others);
+        let text = hover.map(hover_text).unwrap_or_default();
+        let size = text
+            .lines()
+            .find_map(|line| line.strip_prefix("- comline.packed@1: "));
+        size.unwrap_or("none").to_string()
+    }
+
+    /// Of types with the same name, the one the schema that writes it means.
+    #[test]
+    fn a_size_is_that_of_the_type_a_name_refers_to() {
+        let others = [
+            local("src/one.ids", "struct User {\n    id: u32\n}\n"),
+            local(
+                "src/two.ids",
+                "struct User {\n    name: char[max 9]\n}\n\nstruct Team {\n    lead: User\n}\n",
+            ),
+        ];
+        let source = "use package::one::User\nuse package::two::User as Other\n\
+             use package::two::Team\n\n\
+             struct Plain {\n    u: User\n}\n\n\
+             struct Aliased {\n    u: Other\n}\n\n\
+             struct ByPath {\n    u: package::two::User\n}\n\n\
+             struct Behind {\n    t: Team\n}\n";
+        assert_eq!(size_of("Plain", source, &others), "4 B");
+        assert_eq!(size_of("Aliased", source, &others), "1\u{2013}37 B");
+        assert_eq!(size_of("ByPath", source, &others), "1\u{2013}37 B");
+        assert_eq!(size_of("Behind", source, &others), "1\u{2013}37 B");
+    }
+
+    #[test]
+    fn a_length_a_constant_gives_counts() {
+        let others = [local("src/limits.ids", "const MOST: u32 = 2\n")];
+        let source = "use package::limits::MOST\n\nconst LENGTH: u32 = 3\n\n\
+             struct Own {\n    ids: u32[LENGTH]\n}\n\n\
+             struct Imported {\n    text: char[max MOST]\n}\n";
+        assert_eq!(size_of("Own", source, &others), "12 B");
+        assert_eq!(size_of("Imported", source, &others), "1\u{2013}9 B");
+    }
+
+    /// What `config.idp` bounds by default is bounded, a dependency's types by
+    /// that package's own `config.idp`.
+    #[test]
+    fn a_default_bound_counts_in_its_own_package() {
+        let bounded = |name: &str, most: u32, rest: &str| {
+            format!(
+                "congregation {name}\nspecification_version = 1\n\
+                 settings = {{ bounds = {{ string = {{ max = {most} }} }} }}\n{rest}"
+            )
+        };
+        let shared = |path: &str, text: String, namespace: &[&str]| {
+            SourceFile::of_dependency(
+                Url::parse(&format!("file:///shared/{path}")).unwrap(),
+                text,
+                "shared",
+                namespace.iter().map(|s| s.to_string()).collect(),
+            )
+        };
+        let dependencies =
+            "dependencies = {\n    shared = {\n        path = \"../shared\"\n    }\n}\n";
+        let others = [
+            local("config.idp", &bounded("app", 5, dependencies)),
+            shared("config.idp", bounded("shared", 2, ""), &["shared"]),
+            shared(
+                "src/types.ids",
+                "struct Note {\n    text: string\n}\n".to_string(),
+                &["shared", "types"],
+            ),
+        ];
+        let source = "use shared::types::Note\n\n\
+             struct Own {\n    text: string\n}\n\n\
+             struct Theirs {\n    note: Note\n}\n";
+        assert_eq!(size_of("Own", source, &others), "1\u{2013}21 B");
+        assert_eq!(size_of("Theirs", source, &others), "1\u{2013}9 B");
+    }
+
+    /// An alias leads where the schema that declares it says, also where this
+    /// one has something else by that name.
+    #[test]
+    fn an_alias_of_another_schema_resolves_in_that_schema() {
+        let others = [local("src/ids.ids", "type Id = u32\n\ntype Key = Id\n")];
+        let source = "use package::ids::Key\n\ntype Id = string\n\ntype Mine = Key\n";
+        let uri = Url::parse("file:///pkg/src/a.ids").unwrap();
+        let position = offset_to_position(source, source.find("Mine").unwrap());
+        let hover = get_hover_info_with_project(source, &uri, position, &others);
+        let text = hover_text(hover.expect("an alias hovers"));
+        assert!(text.contains("*resolves to* `u32`"), "got: {text}");
     }
 
     #[test]
