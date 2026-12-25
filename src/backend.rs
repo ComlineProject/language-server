@@ -443,7 +443,8 @@ impl LanguageServer for Backend {
         let uri = params.text_document.uri;
         let version = params.text_document.version;
 
-        if let Some(change) = params.content_changes.into_iter().next() {
+        // Each is the whole text as of then: the last one is what it is now.
+        if let Some(change) = params.content_changes.into_iter().last() {
             tracing::debug!("Document changed: {}", uri);
             self.documents.update(&uri, version, change.text);
 
