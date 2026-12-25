@@ -21,7 +21,7 @@ use crate::analysis::project::Project;
 use crate::analysis::source::{DependencyKind, ProjectSource};
 use crate::analysis::stdlib;
 use crate::handlers::markdown;
-use crate::util::{byte_range_to_lsp_range, is_identifier, is_partial_identifier};
+use crate::util::{byte_range_to_lsp_range, code_only, is_identifier, is_partial_identifier};
 
 /// How many lines up a `{ ... }` list is followed, looking for its `use`.
 const MAX_LIST_LINES: usize = 64;
@@ -52,18 +52,17 @@ pub(super) struct UsePrefix {
 /// The `use` statement the cursor at `offset` is in, read from the raw text
 /// (a file being edited rarely parses). `None` outside any `use` or `import`.
 pub(super) fn context_at(source: &str, offset: usize) -> Option<UseContext> {
-    let (statement, legacy) = statement_before(source, offset)?;
+    let (statement, legacy) = statement_before(&code_only(source), offset)?;
     Some(parse_statement(&statement, legacy, offset))
 }
 
 /// The `use` statement's text up to `offset`, from its keyword; and whether
 /// it's the legacy `import`. A statement is the cursor's own line, or a
-/// `{ ... }` list still open over several lines.
-fn statement_before(source: &str, offset: usize) -> Option<(String, bool)> {
-    let mut start = source[..offset].rfind('\n').map_or(0, |i| i + 1);
-    // The cursor's line first (no comment before the cursor: the caller
-    // already returned for one), then each line above it, comment cut.
-    let mut lines = vec![&source[start..offset]];
+/// `{ ... }` list still open over several lines. `code` has no comments.
+fn statement_before(code: &str, offset: usize) -> Option<(String, bool)> {
+    let mut start = code[..offset].rfind('\n').map_or(0, |i| i + 1);
+    // The cursor's line first, then each line above it.
+    let mut lines = vec![&code[start..offset]];
 
     for _ in 0..MAX_LIST_LINES {
         let line = lines[lines.len() - 1].trim_start();
@@ -77,8 +76,8 @@ fn statement_before(source: &str, offset: usize) -> Option<(String, bool)> {
             return None;
         }
         let end = start - 1;
-        start = source[..end].rfind('\n').map_or(0, |i| i + 1);
-        lines.push(cut_comment(&source[start..end]));
+        start = code[..end].rfind('\n').map_or(0, |i| i + 1);
+        lines.push(&code[start..end]);
     }
     None
 }
@@ -153,12 +152,6 @@ fn keyword(line: &str) -> Option<bool> {
 fn is_list_line(line: &str) -> bool {
     line.chars()
         .all(|c| c.is_alphanumeric() || c == '_' || c == ',' || c.is_whitespace())
-}
-
-/// `line` without its `//` comment. A `use` statement has no strings, so a
-/// `//` is always one.
-fn cut_comment(line: &str) -> &str {
-    line.find("//").map_or(line, |i| &line[..i])
 }
 
 fn segments_of(path: &str) -> Option<Vec<String>> {

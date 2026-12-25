@@ -92,20 +92,15 @@ pub fn is_partial_identifier(s: &str) -> bool {
     s.chars().all(is_ident_char)
 }
 
-/// The matching `}` of the `{` at `open`, skipping braces inside `"..."`.
-pub fn matching_brace(text: &str, open: usize) -> Option<usize> {
+/// The `}` matching the `{` at `open` in `code`, which [`code_only`] took the
+/// comments and strings out of.
+pub fn matching_brace(code: &str, open: usize) -> Option<usize> {
     let mut depth = 0usize;
-    let mut in_string = false;
-    for (i, c) in text[open..].char_indices() {
-        match c {
-            '"' => in_string = !in_string,
-            '{' if !in_string => depth += 1,
-            '}' if !in_string => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(open + i);
-                }
-            }
+    for (i, b) in code.bytes().enumerate().skip(open) {
+        match b {
+            b'{' => depth += 1,
+            b'}' if depth <= 1 => return Some(i),
+            b'}' => depth -= 1,
             _ => {}
         }
     }
@@ -200,58 +195,83 @@ fn levenshtein(a: &str, b: &str) -> usize {
     previous[b.len()]
 }
 
-/// Is `offset` inside a `//` line comment, a `/* ... */` block comment (which
-/// can span multiple lines), or a `"…"` string (which can't)? Needs a scan
-/// from the start of the document - unlike a line comment or a string, a
-/// block comment's start isn't visible from `offset`'s own line alone.
+/// A comment (`// ...`, `/* ... */`) or a string (`"..."`), as a byte range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommentOrString {
+    pub start: usize,
+    /// Just past its last byte. A line break right after it isn't part of it.
+    pub end: usize,
+    pub is_string: bool,
+    /// Whether it says itself where it ends. A line comment doesn't, nor does
+    /// anything still being typed: a cursor at its `end` is still inside it.
+    pub closed: bool,
+}
+
+/// Every comment and string of `source` (a schema or a `config.idp`), in
+/// order. The one place that knows where they start and end, for all that
+/// reads a file while it's being typed, when it rarely parses.
+///
+/// A string ends with its line even when nothing closes it: the quote just
+/// typed mustn't swallow the rest of the file.
+pub fn comments_and_strings(source: &str) -> impl Iterator<Item = CommentOrString> + '_ {
+    let bytes = source.as_bytes();
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        let start = (from..bytes.len()).find(|&i| match bytes[i] {
+            b'"' => true,
+            b'/' => matches!(bytes.get(i + 1), Some(b'/' | b'*')),
+            _ => false,
+        })?;
+        let line_end = start + source[start..].lines().next().map_or(0, str::len);
+        let is_string = bytes[start] == b'"';
+        // Where it closes, and how far it goes when it doesn't.
+        let (closed_at, open_end) = if is_string {
+            let mut i = start + 1;
+            while i < line_end && bytes[i] != b'"' {
+                i += if bytes[i] == b'\\' { 2 } else { 1 };
+            }
+            ((i < line_end).then_some(i + 1), line_end)
+        } else if bytes[start + 1] == b'*' {
+            let close = source[start + 2..].find("*/");
+            (close.map(|i| start + 2 + i + 2), source.len())
+        } else {
+            (None, line_end)
+        };
+        let end = closed_at.unwrap_or(open_end);
+
+        from = end;
+        Some(CommentOrString {
+            start,
+            end,
+            is_string,
+            closed: closed_at.is_some(),
+        })
+    })
+}
+
+/// Is `offset` inside a comment or a string? Asked of the whole text, since a
+/// block comment's start isn't visible from `offset`'s own line.
 pub fn in_comment_or_string(source: &str, offset: usize) -> bool {
     let offset = offset.min(source.len());
-    let bytes = source.as_bytes();
+    comments_and_strings(source)
+        .take_while(|found| found.start < offset)
+        .any(|found| offset < found.end || (offset == found.end && !found.closed))
+}
 
-    #[derive(PartialEq)]
-    enum State {
-        Normal,
-        Str,
-        Line,
-        Block,
+/// `source` with every comment and string blanked out, so what's left is code:
+/// a brace, a quote or a keyword in a docstring can't be taken for one. Byte
+/// for byte and line for line, so an offset in one is an offset in the other.
+pub fn code_only(source: &str) -> String {
+    let mut code = String::with_capacity(source.len());
+    let mut from = 0;
+    for found in comments_and_strings(source) {
+        code.push_str(&source[from..found.start]);
+        let blank = |b| if b == b'\n' { '\n' } else { ' ' };
+        code.extend(source[found.start..found.end].bytes().map(blank));
+        from = found.end;
     }
-
-    let mut state = State::Normal;
-    let mut i = 0;
-    while i < offset {
-        match state {
-            State::Normal => match bytes[i] {
-                b'"' => state = State::Str,
-                b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                    state = State::Line;
-                    i += 1;
-                }
-                b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                    state = State::Block;
-                    i += 1;
-                }
-                _ => {}
-            },
-            State::Str => match bytes[i] {
-                b'\\' => i += 1,
-                b'"' | b'\n' => state = State::Normal,
-                _ => {}
-            },
-            State::Line => {
-                if bytes[i] == b'\n' {
-                    state = State::Normal;
-                }
-            }
-            State::Block => {
-                if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
-                    state = State::Normal;
-                    i += 1;
-                }
-            }
-        }
-        i += 1;
-    }
-    state != State::Normal
+    code.push_str(&source[from..]);
+    code
 }
 
 /// A `::`-separated path with the cursor on one of its segments.
@@ -391,6 +411,72 @@ mod tests {
         let text = "x = \"a /* b\" ok";
         // Past the closing quote, back to ordinary code.
         assert!(!in_comment_or_string(text, text.find("ok").unwrap()));
+    }
+
+    #[test]
+    fn in_comment_or_string_ends_where_the_comment_or_string_does() {
+        // A cursor right behind a `*/` or a closing quote is out of it, but
+        // one behind anything still open is still in.
+        assert!(!in_comment_or_string("/* c */", 7));
+        assert!(!in_comment_or_string("\"s\"", 3));
+        assert!(in_comment_or_string("/* c", 4));
+        assert!(in_comment_or_string("\"s", 2));
+        assert!(in_comment_or_string("// c\n", 4));
+        assert!(!in_comment_or_string("// c\n", 5));
+        // Past the end is the end.
+        assert!(!in_comment_or_string("\"s\"", 99));
+    }
+
+    #[test]
+    fn comments_and_strings_end_where_they_say_or_with_their_line() {
+        let found = |source: &str| -> Vec<(String, bool)> {
+            comments_and_strings(source)
+                .map(|c| (source[c.start..c.end].to_string(), c.closed))
+                .collect()
+        };
+        let one = |text: &str, closed| vec![(text.to_string(), closed)];
+
+        assert_eq!(found("a // b \"c\"\r\nd"), one("// b \"c\"", false));
+        assert_eq!(found("a /* \"b\n// */ c"), one("/* \"b\n// */", true));
+        assert_eq!(found("a /*/ b"), one("/*/ b", false));
+        assert_eq!(found(r#"a "b\"/*" c"#), one(r#""b\"/*""#, true));
+        // The quote just typed doesn't take the next line with it, not even
+        // behind a `\`.
+        assert_eq!(found("a \"b\nc"), one("\"b", false));
+        assert_eq!(found("a \"b\\\nc"), one("\"b\\", false));
+        assert_eq!(found("a / b"), vec![]);
+    }
+
+    #[test]
+    fn code_only_keeps_every_offset() {
+        let source = "/// Émile's 😀 {\nstruct M {\n    a: string // note\n}\n";
+        let code = code_only(source);
+        assert_eq!(code.len(), source.len());
+        assert_eq!(code.find("struct"), source.find("struct"));
+        assert_eq!(code.matches('\n').count(), source.matches('\n').count());
+        assert_eq!(code.trim_start(), "struct M {\n    a: string        \n}\n");
+    }
+
+    #[test]
+    fn code_only_blanks_a_block_comment_spanning_lines() {
+        // A brace inside a commented-out declaration must not confuse the
+        // backward brace-balance scan context detection relies on.
+        let source = "/*\nerror Test {\n    message = \"\"\n}\n*/\nstruct M {\n    \n}\n";
+        let code = code_only(source);
+        assert_eq!(code.len(), source.len());
+        assert_eq!(code.matches('\n').count(), source.matches('\n').count());
+        assert_eq!(code.trim_start(), "struct M {\n    \n}\n");
+    }
+
+    #[test]
+    fn matching_brace_ignores_braces_that_are_no_code() {
+        let source = "validator V { // }\n  assert(x, \"\\\"}\") { } } }";
+        let open = source.find('{').unwrap();
+        assert_eq!(
+            matching_brace(&code_only(source), open),
+            Some(source.len() - 3)
+        );
+        assert_eq!(matching_brace("{ {", 0), None);
     }
 
     #[test]

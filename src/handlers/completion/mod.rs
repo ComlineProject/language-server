@@ -19,7 +19,7 @@ use crate::analysis::stdlib;
 use crate::analysis::symbols;
 use crate::analysis::symbols::Namespace;
 use crate::parser;
-use crate::util::{in_comment_or_string, position_to_offset};
+use crate::util::{code_only, in_comment_or_string, position_to_offset};
 use comline_core::config_value::{self, ValueType};
 use comline_core::schema::idl::annotations::{self, AnnotationScope};
 use comline_core::schema::idl::vocabulary::{self, KeywordKind};
@@ -413,80 +413,6 @@ fn type_item(doc: &ProjectDoc, real: &str, label: String, detail: String) -> Com
     }
 }
 
-/// Blank out `//` line comments, `/* ... */` block comments, and the
-/// *contents* of `"…"` string literals — replacing each covered character
-/// with a space, preserving length and every newline — so a backward token
-/// scan never gets confused by punctuation that only exists inside a
-/// comment or a string (an `=` inside a docstring, a stray `{` inside a
-/// commented-out declaration, …). Strings don't span lines, but a block
-/// comment can, so `in_block_comment` carries across the per-line loop
-/// below the same way it does in `semantic_tokens::lex_line`. Operates on
-/// `char`s throughout (not raw bytes), since a docstring may contain
-/// arbitrary UTF-8.
-fn strip_comments_and_strings(source: &str) -> String {
-    let mut out = String::with_capacity(source.len());
-    let mut in_block_comment = false;
-    for line in source.split_inclusive('\n') {
-        let mut chars = line.char_indices().peekable();
-        let mut in_str = false;
-        while let Some((_, c)) = chars.next() {
-            if in_block_comment {
-                if c == '\n' {
-                    out.push('\n');
-                } else {
-                    out.push(' ');
-                    if c == '*' && chars.peek().map(|&(_, c2)| c2) == Some('/') {
-                        chars.next();
-                        out.push(' ');
-                        in_block_comment = false;
-                    }
-                }
-                continue;
-            }
-            if in_str {
-                if c == '\\' {
-                    out.push(' ');
-                    if let Some(&(_, next)) = chars.peek() {
-                        if next != '\n' {
-                            chars.next();
-                            out.push(' ');
-                        }
-                    }
-                    continue;
-                }
-                if c == '"' {
-                    in_str = false;
-                }
-                out.push(' ');
-                continue;
-            }
-            if c == '"' {
-                in_str = true;
-                out.push(' ');
-                continue;
-            }
-            if c == '/' && chars.peek().map(|&(_, c2)| c2) == Some('/') {
-                chars.next();
-                out.push(' ');
-                out.push(' ');
-                for (_, c2) in chars.by_ref() {
-                    out.push(if c2 == '\n' { '\n' } else { ' ' });
-                }
-                break;
-            }
-            if c == '/' && chars.peek().map(|&(_, c2)| c2) == Some('*') {
-                chars.next();
-                out.push(' ');
-                out.push(' ');
-                in_block_comment = true;
-                continue;
-            }
-            out.push(c);
-        }
-    }
-    out
-}
-
 /// One token in a backward scan from the cursor — just enough shape to
 /// classify completion context: identifier/keyword runs, and the specific
 /// punctuation marks the grammar uses around a type (`:` for a field/arg/
@@ -501,10 +427,10 @@ enum Tok<'a> {
 
 /// Tokenize `cleaned[..offset]` (forward is simplest; callers only ever
 /// look at the last few entries). `cleaned` should already be the output of
-/// [`strip_comments_and_strings`] — this doesn't know about comments or
-/// strings itself. Each token carries the byte offset its text *ends* at,
-/// so a caller can tell whether it directly abuts `offset` (still being
-/// typed) or has trailing whitespace after it (already finished).
+/// [`code_only`] — this doesn't know about comments or strings itself. Each
+/// token carries the byte offset its text *ends* at, so a caller can tell
+/// whether it directly abuts `offset` (still being typed) or has trailing
+/// whitespace after it (already finished).
 fn tokenize_prefix(cleaned: &str, offset: usize) -> Vec<(Tok<'_>, usize)> {
     let end = offset.min(cleaned.len());
     let text = &cleaned[..end];
@@ -566,7 +492,7 @@ fn determine_context(source: &str, offset: usize) -> CompletionContext {
         return CompletionContext::TopLevel;
     }
     let offset = offset.min(source.len());
-    let cleaned = strip_comments_and_strings(source);
+    let cleaned = code_only(source);
     let mut toks = tokenize_prefix(&cleaned, offset);
 
     // Drop a trailing word that's still being typed (abuts the cursor with
@@ -937,7 +863,7 @@ fn get_keyword_completions() -> Vec<CompletionItem> {
 /// time. The struct, enum and alias names are still there, and they're what
 /// a field, argument or validator target refers to.
 fn declared_types_by_scan(source: &str) -> Vec<CompletionItem> {
-    let cleaned = strip_comments_and_strings(source);
+    let cleaned = code_only(source);
     let toks = tokenize_prefix(&cleaned, cleaned.len());
     let mut depth = 0usize;
     let mut items = Vec::new();
@@ -1253,10 +1179,6 @@ fn get_settings_completions(source: &str, offset: usize) -> Vec<CompletionItem> 
         .collect()
 }
 
-/// Annotation-key completions for `scope`, sourced from
-/// [`annotations::KNOWN_ANNOTATIONS`] — the same table [`hover`] reads for
-/// an annotation key's own tooltip, so the two can't describe one key two
-/// different ways.
 /// `source` with the line containing `offset` replaced by blanks - same
 /// byte length, so every other span stays put.
 fn blank_line_at(source: &str, offset: usize) -> String {
@@ -1266,15 +1188,8 @@ fn blank_line_at(source: &str, offset: usize) -> String {
         .find('\n')
         .map(|i| offset + i)
         .unwrap_or(source.len());
-    let mut out = String::with_capacity(source.len());
-    out.push_str(&source[..start]);
-    out.extend(
-        source[start..end]
-            .chars()
-            .map(|c| if c == '\n' { c } else { ' ' }),
-    );
-    out.push_str(&source[end..]);
-    out
+    let blank = " ".repeat(end - start);
+    format!("{}{blank}{}", &source[..start], &source[end..])
 }
 
 /// The settings in force for this schema: the package manifest's (or
@@ -1331,6 +1246,10 @@ fn dict_form_insert_text(info: &annotations::AnnotationInfo) -> Option<String> {
     Some(format!("{} = {{ {} }}$0", info.key, dict_entries(keys.iter(), 1)))
 }
 
+/// Annotation-key completions for `scope`, sourced from
+/// [`annotations::KNOWN_ANNOTATIONS`] — the same table [`hover`] reads for
+/// an annotation key's own tooltip, so the two can't describe one key two
+/// different ways.
 fn get_annotation_completions(
     scope: AnnotationScope,
     effective: &comline_core::settings::SettingsDict,

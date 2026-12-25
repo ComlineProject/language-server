@@ -34,7 +34,7 @@ use crate::analysis::project::Project;
 use crate::analysis::source::{is_manifest, own_manifest, ProjectSource};
 use crate::analysis::symbols::Namespace;
 use crate::parser;
-use crate::util::keyword_span;
+use crate::util::{code_only, keyword_span};
 
 /// The annotation's key, as core spells it.
 pub use comline_core::schema::idl::annotations::CONNECTION;
@@ -72,59 +72,6 @@ pub struct Written {
     pub protocol: Option<String>,
     /// The sets it names, in the order written.
     pub sets: Vec<SetRef>,
-}
-
-/// `source` with every comment and string blanked, byte for byte, so an
-/// offset in one is an offset in the other.
-fn blank(source: &str) -> String {
-    let bytes = source.as_bytes();
-    let mut out = bytes.to_vec();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    out[i] = b' ';
-                    i += 1;
-                }
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                out[i] = b' ';
-                out[i + 1] = b' ';
-                i += 2;
-                while i < bytes.len() && !(bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/')) {
-                    if bytes[i] != b'\n' {
-                        out[i] = b' ';
-                    }
-                    i += 1;
-                }
-                for _ in 0..2 {
-                    if i < bytes.len() {
-                        out[i] = b' ';
-                        i += 1;
-                    }
-                }
-            }
-            b'"' => {
-                out[i] = b' ';
-                i += 1;
-                while i < bytes.len() && bytes[i] != b'"' && bytes[i] != b'\n' {
-                    if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1] != b'\n' {
-                        out[i] = b' ';
-                        i += 1;
-                    }
-                    out[i] = b' ';
-                    i += 1;
-                }
-                if i < bytes.len() && bytes[i] == b'"' {
-                    out[i] = b' ';
-                    i += 1;
-                }
-            }
-            _ => i += 1,
-        }
-    }
-    String::from_utf8(out).unwrap_or_else(|_| source.to_string())
 }
 
 fn is_ident_byte(b: u8) -> bool {
@@ -188,7 +135,7 @@ fn protocol_after(text: &str, from: usize) -> Option<String> {
 
 /// Every `@connection` in `source`, as written: complete or not.
 pub fn written(source: &str) -> Vec<Written> {
-    let text = blank(source);
+    let text = code_only(source);
     let bytes = text.as_bytes();
     let mut found = vec![];
     for (at, _) in text.match_indices("@connection") {
@@ -452,7 +399,7 @@ pub fn pascal_case(name: &str) -> String {
 /// start: directly inside the table, before a key (or in the middle of one),
 /// and not inside a set's own braces.
 pub fn in_table_key_position(manifest: &str, offset: usize) -> bool {
-    let text = blank(manifest);
+    let text = code_only(manifest);
     let bytes = text.as_bytes();
     if offset > bytes.len() {
         return false;

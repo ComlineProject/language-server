@@ -764,33 +764,17 @@ fn no_completions_inside_comments_or_strings() {
     assert!(!get_completions(src, &uri, Position::new(1, 10)).is_empty());
 }
 #[test]
-fn strip_comments_and_strings_preserves_length_and_newlines() {
-    let source = "struct M {\n    a: string // note\n    b: string\n}\n";
-    let cleaned = strip_comments_and_strings(source);
-    assert_eq!(cleaned.chars().count(), source.chars().count());
-    assert_eq!(
-        cleaned.chars().filter(|&c| c == '\n').count(),
-        source.chars().filter(|&c| c == '\n').count()
-    );
-    assert!(!cleaned.contains("note"));
-    assert!(cleaned.contains("struct M {"));
-}
-#[test]
-fn strip_comments_and_strings_blanks_a_block_comment_spanning_lines() {
-    // A brace inside a commented-out declaration must not confuse the
-    // backward brace-balance scan context detection relies on.
-    let source = "/*\nerror Test {\n    message = \"\"\n}\n*/\nstruct M {\n    \n}\n";
-    let cleaned = strip_comments_and_strings(source);
-    assert_eq!(cleaned.chars().count(), source.chars().count());
-    assert_eq!(
-        cleaned.chars().filter(|&c| c == '\n').count(),
-        source.chars().filter(|&c| c == '\n').count()
-    );
-    assert!(!cleaned.contains("error"));
-    // Only `struct M {`'s brace should survive - the one inside the
-    // block comment must be blanked out too.
-    assert_eq!(cleaned.matches('{').count(), 1, "{cleaned:?}");
-    assert!(cleaned.contains("struct M {"));
+fn completion_works_after_a_comment_that_is_not_ascii() {
+    // The text it's worked out from had a space for each character, not for
+    // each byte, so the cursor could be past its end, which panicked.
+    let labels = |text: &str| -> Vec<String> {
+        let source = format!("// {text}\n\n@");
+        let items = completions_at(&source, 2, 1);
+        items.into_iter().map(|i| i.label).collect()
+    };
+    let expected = labels("e");
+    assert!(!expected.is_empty());
+    assert_eq!(labels(&"é😀".repeat(12)), expected);
 }
 #[test]
 fn completion_works_right_after_a_multi_line_block_comment() {

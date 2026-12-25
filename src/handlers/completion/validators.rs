@@ -22,7 +22,7 @@ use crate::analysis::import_check::{self, declares_validator, Target};
 use crate::analysis::project::{Project, ProjectDoc};
 use crate::analysis::source::ProjectSource;
 use crate::parser;
-use crate::util::matching_brace;
+use crate::util::{code_only, matching_brace};
 
 /// Validator names for an entry of the list.
 pub(super) fn names<S: ProjectSource>(
@@ -163,7 +163,7 @@ fn imported_validators(
 /// Every validator this file declares, each `validator ... { ... }` parsed on
 /// its own, so the rest of the file needn't parse.
 fn local_validators(source: &str) -> Vec<Validator> {
-    let cleaned = super::strip_comments_and_strings(source);
+    let cleaned = code_only(source);
     let mut found = Vec::new();
     for (start, _) in cleaned.match_indices("validator") {
         let at_line_start = cleaned[..start]
