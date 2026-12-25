@@ -347,6 +347,44 @@ fn connections_complete_and_hover_with_the_sets_of_the_package() {
 // ---- When files are read and checked again
 
 #[test]
+fn an_unsaved_manifest_says_what_the_dependencies_are() {
+    // Reading the workspace went by the saved one: here without the
+    // dependency.
+    let schema = "struct B {\n    a: shared::a::A\n}\n";
+    let mut client = Client::start(
+        "unsaved",
+        &[
+            ("app/config.idp", &app("")),
+            ("app/src/b.ids", schema),
+            (
+                "shared/config.idp",
+                "congregation shared\nspecification_version = 1\n",
+            ),
+            ("shared/src/a.ids", "struct A {\n    x: u32\n}\n"),
+        ],
+    );
+    client.initialize();
+    client.notify("initialized", json!({}));
+    let config = app("dependencies = { shared = { path = \"../shared\" } }\n");
+    client.did_open("app/config.idp", &config);
+    client.did_open("app/src/b.ids", schema);
+    client.expect_diagnostics("app/src/b.ids", &[]);
+
+    // It's read again when its folders change, and the files checked after. All
+    // it had to say before has to be read first.
+    while client
+        .receive(Instant::now() + Duration::from_millis(300))
+        .is_some()
+    {}
+    client.diagnostics.clear();
+    client.notify(
+        "workspace/didChangeWorkspaceFolders",
+        json!({"event": {"added": [], "removed": []}}),
+    );
+    client.expect_diagnostics("app/src/b.ids", &[]);
+}
+
+#[test]
 fn the_last_of_several_changes_is_the_text() {
     let mut client = Client::open("changes", &[("app/src/a.ids", "struct Z {}\n")]);
     client.did_change(

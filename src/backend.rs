@@ -236,6 +236,12 @@ impl Backend {
         .unwrap_or(0);
 
         tracing::info!("Indexed {} schema file(s) in the workspace", scanned);
+        // Each manifest was read from disk: an open one says otherwise.
+        for uri in self.documents.get_all_uris() {
+            if let Some(src_root) = workspace::manifest_package_src(&uri) {
+                self.reindex_dependencies(&src_root);
+            }
+        }
         self.publish_diagnostics().await;
     }
 }
