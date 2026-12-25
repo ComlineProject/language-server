@@ -30,7 +30,8 @@ pub fn get_code_actions_with_project<S: ProjectSource>(
 ) -> Vec<CodeActionOrCommand> {
     let project = Project::with_active(uri, source, other_files);
     let Some(doc) = project.index_of(uri) else {
-        return vec![];
+        // It doesn't parse: all there is to offer is what its errors carry.
+        return fix_actions(uri, params);
     };
 
     let mut actions = Vec::new();
@@ -709,6 +710,7 @@ mod tests {
 #[cfg(test)]
 mod duplicate_name_tests {
     use super::*;
+    use crate::analysis::diagnostics::generate_diagnostics;
     use crate::analysis::source::SourceFile;
     use lsp_types::{CodeActionContext, Position, TextDocumentIdentifier};
 
@@ -944,6 +946,20 @@ mod duplicate_name_tests {
 
         at.range = Range::new(Position::new(0, 0), Position::new(0, 0));
         assert!(titles(source, &at).iter().all(|t| !t.contains("f-string")));
+    }
+
+    #[test]
+    fn a_file_that_doesnt_parse_gets_the_fix_its_error_carries() {
+        let source = "import package::types::User\n";
+        let errors = crate::parser::parse(source).unwrap().errors;
+        let mut at = at(0, 3);
+        at.context.diagnostics = generate_diagnostics(source, &errors);
+        let fix = only(source, &at, "Replace `import` with `use`");
+        let edit = &fix.edit.unwrap().changes.unwrap()[&uri()][0];
+        assert_eq!(
+            (edit.new_text.as_str(), edit.range),
+            ("use", Range::new(Position::new(0, 0), Position::new(0, 6)))
+        );
     }
 
     /// Core's fixes, carried through the diagnostics' `data`, come back as
