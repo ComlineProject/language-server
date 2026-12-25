@@ -13,7 +13,6 @@ use crate::analysis::{connections, diagnostics, generation, stdlib};
 use crate::dependencies;
 use crate::document::{Document, DocumentStore};
 use crate::parser;
-use crate::util::keyword_span;
 use crate::workspace::{self, WorkspaceIndex};
 
 //
@@ -919,7 +918,7 @@ impl Backend {
             .iter()
             .map(|document| {
                 if is_idp(&document.uri) {
-                    return self.manifest_diagnostics(document, &project);
+                    return self.manifest_diagnostics(document, &names);
                 }
                 // In the project exactly when it parsed cleanly.
                 match project.index_of(&document.uri) {
@@ -945,9 +944,10 @@ impl Backend {
             .await;
     }
 
-    /// Everything wrong with the `config.idp` in `document`, whose package is
-    /// `project`.
-    fn manifest_diagnostics(&self, document: &Document, project: &Project) -> Vec<Diagnostic> {
+    /// Everything wrong with the `config.idp` in `document`, the manifest of
+    /// `names`' package.
+    fn manifest_diagnostics(&self, document: &Document, names: &Names) -> Vec<Diagnostic> {
+        let project = names.project();
         let text = &document.text;
         if let Err(errors) = parser::parse_idp(text) {
             return diagnostics::generate_diagnostics(text, &errors);
@@ -992,11 +992,13 @@ impl Backend {
         if let Some(message) = &project.settings_error {
             found.push(dependencies::diagnostic(
                 text,
-                keyword_span(text, "settings"),
+                source::key_span(text, "settings"),
                 DiagnosticSeverity::ERROR,
                 message.clone(),
             ));
         }
+
+        found.extend(diagnostics::package_unverified_diagnostics(names, text));
 
         // An entry of `connections` for a set no protocol is in.
         found.extend(connections::manifest_diagnostics(project, text));

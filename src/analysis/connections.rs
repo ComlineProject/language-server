@@ -31,10 +31,10 @@ use lsp_types::Diagnostic;
 
 use crate::analysis::diagnostics::{from_core, package_wire};
 use crate::analysis::project::Project;
-use crate::analysis::source::{is_manifest, own_manifest, ProjectSource};
+use crate::analysis::source::{is_manifest, key_span, own_manifest, ProjectSource};
 use crate::analysis::symbols::Namespace;
 use crate::parser;
-use crate::util::{code_only, keyword_span};
+use crate::util::code_only;
 
 /// The annotation's key, as core spells it.
 pub use comline_core::schema::idl::annotations::CONNECTION;
@@ -674,7 +674,7 @@ pub fn manifest_diagnostics(project: &Project, manifest: &str) -> Vec<Diagnostic
                         .contains(&format!("entry for `{}`", entry.name))
                 })
                 .map(|entry| entry.span)
-                .or_else(|| Some(keyword_span(manifest, "connections")));
+                .or_else(|| Some(key_span(manifest, "connections")));
             from_core(manifest, &diagnostic)
         })
         .collect()

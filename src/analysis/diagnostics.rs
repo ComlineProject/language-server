@@ -7,21 +7,27 @@ use crate::analysis::generation;
 use crate::analysis::import_check::{self, UnresolvedImport, UnverifiedImport};
 use crate::analysis::names::Names;
 use crate::analysis::project::Project;
+use crate::analysis::source;
 use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
 use comline_core::diagnostics::{Fix, Severity};
 use comline_core::edition::{self, Edition};
+use comline_core::package::config::ir::frozen::{self as config, FrozenUnit as ConfigUnit};
 use comline_core::package::layout;
 use comline_core::schema::idl::grammar::Document;
 use comline_core::schema::idl::vocabulary;
 use comline_core::schema::ir::compiler::import_resolver::ProjectImports;
 use comline_core::schema::ir::compiler::interpreter::incremental::IncrementalInterpreter;
-use comline_core::schema::ir::compiler::settings::enforcement::check_settings_enforcement;
+use comline_core::schema::ir::compiler::settings::enforcement::{
+    check_package_annotation, check_settings_enforcement,
+};
 use comline_core::schema::ir::compiler::settings::resolution::check_settings_conflicts;
 use comline_core::schema::ir::compiler::settings::severity::resolve_diagnostic_overrides;
 use comline_core::schema::ir::compiler::Compile;
 use comline_core::schema::ir::frozen::types::TypeRef;
 use comline_core::schema::ir::frozen::unit::FrozenUnit;
 use comline_core::schema::ir::frozen::unit_items;
+use comline_core::schema::ir::package_wire::PackageWire;
+use comline_core::schema::ir::unverified::{self, WireEntries};
 use comline_core::schema::ir::validation;
 use comline_core::settings::{SettingsDict, SettingsSpans};
 use lsp_types::{
@@ -156,8 +162,11 @@ pub fn from_core(source: &str, diagnostic: &comline_core::diagnostics::Diagnosti
         .map(|(start, end)| byte_range_to_lsp_range(source, start, end))
         .unwrap_or_default();
     let message = match &diagnostic.help {
-        Some(help) => format!("{} — {help}", diagnostic.message),
-        None => diagnostic.message.clone(),
+        // Some messages of core's already say it.
+        Some(help) if !diagnostic.message.contains(help) => {
+            format!("{} — {help}", diagnostic.message)
+        }
+        _ => diagnostic.message.clone(),
     };
     let message = with_notes(message, &diagnostic.notes);
     let lsp = Diagnostic {
@@ -587,9 +596,7 @@ struct Judged {
 /// view, or one that can't be read, or whose `settings` didn't resolve), the
 /// file is judged as it was before: by its own units alone.
 fn judged_units(units: &[FrozenUnit], imports: &EditorImports) -> Judged {
-    use comline_core::package::config::ir::frozen as config;
     use comline_core::schema::ir::compiler::{bounds, strict};
-    use comline_core::schema::ir::unverified;
 
     let alone = || Judged {
         units: units.to_vec(),
@@ -610,9 +617,7 @@ fn judged_units(units: &[FrozenUnit], imports: &EditorImports) -> Judged {
     let wire_entries = project.wire_entries_for(doc);
     let wire = package_wire(project, own);
     let mut judged = units.to_vec();
-    let inherits = unverified::inherits(&judged);
-    wire.freeze_handshake(&mut judged);
-    unverified::freeze_with(&mut judged, &wire_entries, config::unverified(own), &inherits);
+    let inherits = freeze_given_up(&mut judged, &wire, &wire_entries, own);
     let strict = bounds::Strict::of(&judged, &project.settings);
     let mut diagnostics = strict::check_package_default(&judged, &strict, &wire_entries, &inherits);
     let mut written = judged.clone();
@@ -655,6 +660,76 @@ fn judged_units(units: &[FrozenUnit], imports: &EditorImports) -> Judged {
         written,
         diagnostics,
     }
+}
+
+/// Freezes the package's handshake into `units`, a schema of the package, and
+/// then what each protocol gives up. What each takes from the package comes
+/// back: it is read first, since a frozen handshake looks like its own.
+fn freeze_given_up(
+    units: &mut [FrozenUnit],
+    wire: &PackageWire,
+    wire_entries: &WireEntries,
+    own: &[ConfigUnit],
+) -> Vec<unverified::Inherits> {
+    let inherits = unverified::inherits(units);
+    wire.freeze_handshake(units);
+    unverified::freeze_with(units, wire_entries, config::unverified(own), &inherits);
+    inherits
+}
+
+/// What a build says of the `unverified` of the package's `config.idp`
+/// (`manifest`), its reasons for what its own settings give up. Each at the
+/// entry.
+pub fn package_unverified_diagnostics(names: &Names, manifest: &str) -> Vec<Diagnostic> {
+    use comline_core::schema::ir::compiler::strict;
+    use validation::validator;
+
+    let project = names.project();
+    let (Some(own), None) = (project.config.as_deref(), &project.settings_error) else {
+        return vec![];
+    };
+    let Some(reasons) = config::unverified(own) else {
+        return vec![];
+    };
+    let spans = SettingsSpans::default();
+
+    let mut found = check_package_annotation(
+        unverified::KEY,
+        &project.settings,
+        &spans,
+        "config.idp's `unverified` is held to the same gate as `@unverified`",
+    )
+    .err()
+    .unwrap_or_default();
+    found.extend(validator::check_package_unverified(reasons));
+    if found.is_empty() {
+        // What the protocols give up only because the package's settings do.
+        let wire = package_wire(project, own);
+        let mut covered = vec![];
+        for doc in (0..project.docs.len()).filter(|&d| project.docs[d].dependency.is_none()) {
+            let mut units = names.units(doc);
+            freeze_given_up(&mut units, &wire, &project.wire_entries_for(doc), own);
+            covered.extend(unverified::package_covered_by(&units));
+        }
+        if strict::package_strict(&project.settings) {
+            covered.sort();
+            covered.dedup();
+            found.extend(strict::check_package_keyed(reasons, &covered));
+        }
+        // That no protocol does is a claim about all of them.
+        if project.wire_entries_complete {
+            let unused = validator::check_package_unverified_used(reasons, &covered);
+            let (unused, raised) =
+                resolve_diagnostic_overrides(&[], unused, &project.settings, &spans);
+            found.extend(unused);
+            found.extend(raised);
+        }
+    }
+    let at = source::key_span(manifest, "unverified");
+    found
+        .into_iter()
+        .map(|error| from_core(manifest, &error.with_span(at)))
+        .collect()
 }
 
 /// The code of the warning for a protocol whose chains have a part the
@@ -741,13 +816,8 @@ fn unseen_in_view(
 /// package, and so decided by every protocol its own schemas write.
 ///
 /// [`PackageWire`]: comline_core::schema::ir::package_wire::PackageWire
-pub(crate) fn package_wire(
-    project: &Project,
-    own: &[comline_core::package::config::ir::frozen::FrozenUnit],
-) -> comline_core::schema::ir::package_wire::PackageWire {
-    use comline_core::schema::ir::package_wire::PackageWire;
-
-    if comline_core::package::config::ir::frozen::stated_handshake(own).is_some() {
+pub(crate) fn package_wire(project: &Project, own: &[ConfigUnit]) -> PackageWire {
+    if config::stated_handshake(own).is_some() {
         return PackageWire::of(own, std::iter::empty());
     }
     let written: Vec<Vec<FrozenUnit>> = project
@@ -2551,6 +2621,11 @@ mod unverified_judgement_tests {
 
     /// Allows `@unverified`, as a package that uses it has to.
     const ALLOWS: &str = "settings = { annotations = { unverified = { allowed = true } } }\n";
+    /// And holds it to strict mode.
+    const STRICT: &str =
+        "settings = { annotations = { unverified = { allowed = true strict = true } } }\n";
+    /// What gives up both agreements for every protocol that states none.
+    const NO_HANDSHAKE: &str = "wire = { handshake = \"none\" }\n";
 
     fn code_of(diagnostic: &Diagnostic) -> &str {
         match &diagnostic.code {
@@ -2734,10 +2809,7 @@ mod unverified_judgement_tests {
     /// keyed form, on the innermost element that holds the cause.
     #[test]
     fn strict_mode_wants_a_marker_keyed_and_innermost() {
-        const STRICT: &str =
-            "settings = { annotations = { unverified = { allowed = true strict = true } } }\n";
         const IN_FILE: &str = "settings {\n    annotations.unverified.strict = true\n}\n\n";
-        const NO_HANDSHAKE: &str = "wire = { handshake = \"none\" }\n";
         let on_function = "protocol Chat {\n    @unverified(bounded_size = \"x\")\n    \
             function say(text: string);\n}\n";
         let on_argument = |marker: &str| {
@@ -2788,6 +2860,62 @@ mod unverified_judgement_tests {
                 .collect();
             assert_eq!(errors, Vec::from_iter(refused), "{manifest}{chat}");
         }
+    }
+
+    /// The package's own `unverified`, in `config.idp`: what is wrong with it is
+    /// said at its entry, not at the first place that word is written.
+    #[test]
+    fn the_packages_own_unverified_is_judged_at_its_entry() {
+        let of = |manifest: &str, schemas: &[(&str, &str)]| {
+            let files = files(&format!("// unverified\n{manifest}"), schemas);
+            let text = files[0].text.to_string();
+            let project = Project::new(&files);
+            let found = package_unverified_diagnostics(&Names::of(&project), &text);
+            for diagnostic in &found {
+                let at = text.lines().nth(diagnostic.range.start.line as usize);
+                assert!(
+                    at.is_some_and(|line| line.starts_with("unverified = ")),
+                    "{found:?}"
+                );
+            }
+            Vec::from_iter(found.iter().map(|d| code_of(d).to_string()))
+        };
+        let chat = ("chat", "protocol Chat {\n    function ping(n: u32);\n}\n");
+        for (settings, wire, reasons, code) in [
+            (ALLOWS, NO_HANDSHAKE, "\"x\"", None),
+            (
+                STRICT,
+                NO_HANDSHAKE,
+                "{ schema_agreement = \"x\" wire_agreement = \"x\" }",
+                None,
+            ),
+            (
+                STRICT,
+                NO_HANDSHAKE,
+                "\"x\"",
+                Some("unverified::strict-keyed"),
+            ),
+            ("", NO_HANDSHAKE, "\"x\"", Some("settings::forbidden")),
+            (
+                ALLOWS,
+                NO_HANDSHAKE,
+                "{ bounded_size = \"x\" }",
+                Some("unverified::wrong-scope"),
+            ),
+            (
+                ALLOWS,
+                "",
+                "{ wire_agreement = \"x\" }",
+                Some("unverified::not-given-up"),
+            ),
+        ] {
+            let manifest = format!("{settings}{wire}unverified = {reasons}\n");
+            assert_eq!(of(&manifest, &[chat]), Vec::from_iter(code), "{manifest}");
+        }
+        // A file that doesn't parse may hold the protocol that does.
+        let manifest = format!("{ALLOWS}unverified = {{ wire_agreement = \"x\" }}\n");
+        let found = of(&manifest, &[chat, ("other", "protocol {")]);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     /// Core's advice on a marker: one that could sit narrower, and one that

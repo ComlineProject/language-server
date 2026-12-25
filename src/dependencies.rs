@@ -17,9 +17,9 @@ use comline_core::package::layout::SCHEMAS_DIR;
 use lsp_types::{Diagnostic, DiagnosticSeverity, Url};
 
 use crate::acceptance;
-use crate::analysis::source::DeclaredLanguage;
+use crate::analysis::source::{self, DeclaredLanguage};
 use crate::parser;
-use crate::util::{byte_range_to_lsp_range, comline_diagnostic, keyword_span};
+use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
 
 
 /// The file every package's manifest is in.
@@ -81,7 +81,7 @@ pub fn manifest_diagnostics(package_dir: &Path, manifest: &str) -> Vec<Diagnosti
     let dependencies = match DependencyConfig::parse_dependencies(&congregation.assignments) {
         Ok(dependencies) => dependencies,
         Err(message) => {
-            let at = keyword_span(manifest, "dependencies");
+            let at = source::key_span(manifest, "dependencies");
             return vec![diagnostic(manifest, at, DiagnosticSeverity::ERROR, message)];
         }
     };
