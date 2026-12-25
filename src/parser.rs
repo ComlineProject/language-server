@@ -1,47 +1,83 @@
+//! A schema or a `config.idp`, read by core's own functions: what they refuse
+//! before the text becomes a tree (nested deep enough, it would overflow the
+//! stack and take the server down) is an error here as in a build.
+
+use comline_core::diagnostics::{self, Diagnostic};
 use comline_core::package::config::idl::grammar::{self as idp_grammar, Congregation};
+use comline_core::package::config::idl::parse::parse_config;
 use comline_core::schema::idl::grammar::{self, Document};
+use comline_core::schema::idl::parse::parse_schema;
 use rust_sitter::errors::ParseError;
 
 /// Parse result containing AST or errors
 pub struct ParseResult {
     /// Parsed AST document (if successful)
     pub document: Option<Document>,
-    /// Parse errors (if any)
-    pub errors: Vec<ParseError>,
+    /// What is wrong with the source (if anything), in its order
+    pub errors: Vec<Diagnostic>,
 }
 
 /// Parse Comline schema source code
 pub fn parse(source: &str) -> anyhow::Result<ParseResult> {
     tracing::debug!("Parsing {} byte(s) of source", source.len());
 
-    match grammar::parse(source) {
-        Ok(document) => {
-            tracing::debug!("Parse successful, {} declarations", document.0.len());
-            Ok(ParseResult {
-                document: Some(document),
-                errors: vec![],
-            })
-        }
-        Err(errors) => {
-            tracing::debug!("Parse errors: {} error(s)", errors.len());
-            Ok(ParseResult {
-                document: None,
-                errors,
-            })
-        }
-    }
+    let (document, errors) = match parse_schema(source) {
+        Ok(document) => (Some(document), vec![]),
+        Err(refused) => (None, every_error(source, refused, grammar::parse)),
+    };
+    tracing::debug!("Parsed with {} error(s)", errors.len());
+    Ok(ParseResult { document, errors })
 }
 
 /// Parse `.idp` package/congregation config source code.
-pub fn parse_idp(source: &str) -> Result<Congregation, Vec<ParseError>> {
-    let parsed = idp_grammar::parse(source);
-    match &parsed {
-        Ok(congregation) => {
-            tracing::debug!("Parsed .idp: congregation '{}'", congregation.name.value)
-        }
-        Err(errors) => tracing::debug!(".idp parse errors: {} error(s)", errors.len()),
+pub fn parse_idp(source: &str) -> Result<Congregation, Vec<Diagnostic>> {
+    parse_config(source).map_err(|refused| {
+        let errors = every_error(source, refused, idp_grammar::parse);
+        tracing::debug!(".idp parse errors: {} error(s)", errors.len());
+        errors
+    })
+}
+
+/// What core `refused` `source` with. Of the syntax errors in a file that is the
+/// one that says most, all a build shows. An editor shows the others too, each
+/// where it is: those `parse` finds in another place.
+fn every_error<T>(
+    source: &str,
+    refused: Vec<Diagnostic>,
+    parse: fn(&str) -> Result<T, Vec<ParseError>>,
+) -> Vec<Diagnostic> {
+    // After any other error there is nothing to add (an unclosed bracket makes
+    // the rest noise), and `parse` isn't safe (core checks the depth first).
+    const SYNTAX: [&str; 4] = [
+        "parse::missing-return-type",
+        "parse::missing-token",
+        "parse::syntax-error",
+        "parse::unexpected-token",
+    ];
+    if refused.iter().any(|error| !SYNTAX.contains(&error.code.id)) {
+        return refused;
     }
-    parsed
+
+    let errors = parse(source).err().unwrap_or_default();
+    let others = diagnostics::find_missing_return_types(source)
+        .into_iter()
+        .chain(
+            errors
+                .iter()
+                .map(|error| diagnostics::from_parse_errors(std::slice::from_ref(error))),
+        );
+    let mut found = refused;
+    for other in others {
+        let same_place = |known: &Diagnostic| match (known.span, other.span) {
+            (Some(known), Some(other)) => known.0 <= other.1 && other.0 <= known.1,
+            _ => true,
+        };
+        if !found.iter().any(same_place) {
+            found.push(other);
+        }
+    }
+    found.sort_by_key(|error| error.span);
+    found
 }
 
 /// The document `source` parses to - `None` while it has errors.
@@ -131,6 +167,47 @@ protocol Service {
         assert!(result.errors.is_empty());
         let doc = result.document.unwrap();
         assert_eq!(doc.0.len(), 3);
+    }
+
+    /// What a build refuses before it builds a tree, which these overflow the
+    /// stack without.
+    #[test]
+    fn what_nests_too_deep_is_an_error_not_a_crash() {
+        let arrays = format!("struct A {{\n    a: u8{}\n}}\n", "[2]".repeat(5000));
+        let key = format!("settings {{\n    a{} = 1\n}}\n", ".a".repeat(5000));
+        let tables = format!(
+            "congregation a\ns = {}1{}\n",
+            "{ a = ".repeat(5000),
+            " }".repeat(5000)
+        );
+        for (errors, code) in [
+            (parse(&arrays).unwrap().errors, "parse::nesting-too-deep"),
+            (parse(&key).unwrap().errors, "parse::value-too-deep"),
+            (parse_idp(&tables).unwrap_err(), "parse::value-too-deep"),
+        ] {
+            assert_eq!(Vec::from_iter(errors.iter().map(|e| e.code.id)), [code]);
+        }
+    }
+
+    /// Each mistake once, in the order of the file, whichever core leads with.
+    #[test]
+    fn every_mistake_is_an_error_at_its_place() {
+        let source = "struct A {\n    a u8\n}\n\nprotocol P {\n    function f() ->;\n    \
+                      function g() -> !;\n}\n\nstruct B {\n    b u8\n}\n";
+        let found = parse(source).unwrap().errors;
+        let at = |error: &Diagnostic| {
+            let start = error.span.unwrap().0;
+            (error.code.id, source[..start].matches('\n').count())
+        };
+        assert_eq!(
+            Vec::from_iter(found.iter().map(at)),
+            [
+                ("parse::missing-token", 1),
+                ("parse::missing-return-type", 5),
+                ("parse::missing-return-type", 6),
+                ("parse::missing-token", 10),
+            ]
+        );
     }
 
     #[test]

@@ -919,85 +919,19 @@ fn import_diagnostic(
     )
 }
 
-/// Generate LSP diagnostics from parse errors. Each top-level
-/// `ParseError` becomes its own `Diagnostic` (an editor wants one squiggly
-/// per distinct problem, unlike `comline-core`'s own
-/// [`comline_core::diagnostics::from_parse_errors`], which collapses a
-/// whole `Vec<ParseError>` into the single most-informative one for a
-/// one-shot CLI message) - so each entry is wrapped in a one-element slice
-/// and handed to that same shared "most informative leaf" search, rather
-/// than this crate keeping its own second copy of it.
+/// The errors of a schema or `config.idp` that doesn't parse
+/// ([`parser::parse`], [`parser::parse_idp`]), as the editor shows them.
 ///
-/// An unclosed `{`/`[` is checked for first, once for the whole document
-/// rather than per entry - it's a whole-document property, not a
-/// per-`ParseError` one, and once found it *replaces* every other
-/// diagnostic: a dangling bracket makes the parser's own recovery produce
-/// unreliable (often whole-file-spanning) noise for everything after it,
-/// the same way `rustc` treats an unclosed delimiter as the dominant error.
-///
-/// A `->` with no type after it is named next. The parser's own entry for
-/// it is a bare error node over the `->` (or the whole file, when the `->`
-/// ends a block), so each such entry is dropped in favour of the named
-/// diagnostic rather than shown alongside it.
+/// [`parser::parse`]: crate::parser::parse
+/// [`parser::parse_idp`]: crate::parser::parse_idp
 pub fn generate_diagnostics(
     source: &str,
-    errors: &[rust_sitter::errors::ParseError],
+    errors: &[comline_core::diagnostics::Diagnostic],
 ) -> Vec<Diagnostic> {
-    if errors.is_empty() {
-        return Vec::new();
-    }
-    if let Some(diagnostic) = comline_core::diagnostics::find_unclosed_bracket(source) {
-        return vec![parse_diagnostic(source, &diagnostic, None)];
-    }
-
-    let missing_returns = comline_core::diagnostics::find_missing_return_types(source);
-    let covers_a_missing_return = |error: &rust_sitter::errors::ParseError| {
-        missing_returns
-            .iter()
-            .filter_map(|d| d.span)
-            .any(|(start, end)| error.start <= start && end <= error.end)
-    };
-
     errors
         .iter()
-        .filter(|error| !covers_a_missing_return(error))
-        .map(|error| {
-            let diagnostic =
-                comline_core::diagnostics::from_parse_errors(std::slice::from_ref(error));
-            parse_diagnostic(source, &diagnostic, Some((error.start, error.end)))
-        })
-        .chain(
-            missing_returns
-                .iter()
-                .map(|d| parse_diagnostic(source, d, None)),
-        )
+        .map(|error| from_core(source, error))
         .collect()
-}
-
-/// Turn a `comline_core::diagnostics::Diagnostic` into an LSP one. `fallback`
-/// is the raw `ParseError`'s own range - used only when `diagnostic` has no
-/// span of its own (the one case left with nothing to point at: an empty
-/// `FailedNode`, see core's diagnostics module).
-fn parse_diagnostic(
-    source: &str,
-    diagnostic: &comline_core::diagnostics::Diagnostic,
-    fallback: Option<(usize, usize)>,
-) -> Diagnostic {
-    let range = diagnostic
-        .span
-        .or(fallback)
-        .map(|(start, end)| byte_range_to_lsp_range(source, start, end))
-        .unwrap_or_default();
-
-    // `from_core`'s message and fix; a parse error is always an error, and
-    // carries no code or tags.
-    Diagnostic {
-        range,
-        severity: Some(DiagnosticSeverity::ERROR),
-        code: None,
-        tags: None,
-        ..from_core(source, diagnostic)
-    }
 }
 
 #[cfg(test)]
@@ -1249,7 +1183,8 @@ struct User {
             start: 0,
             end: 3,
         };
-        let diagnostics = generate_diagnostics("int", std::slice::from_ref(&error));
+        let error = comline_core::diagnostics::from_parse_errors(&[error]);
+        let diagnostics = generate_diagnostics("int", &[error]);
         assert_eq!(
             diagnostics[0].message,
             "unexpected token `int` — use sized integer types like `u32`, `s32`, `u64`, etc."
@@ -1258,9 +1193,6 @@ struct User {
 
     #[test]
     fn idp_parse_errors_flow_through_generate_diagnostics() {
-        // generate_diagnostics takes a plain `&[ParseError]`, not an
-        // `.ids`-specific type — confirms it's genuinely reusable for
-        // `.idp`'s parse errors, not just incidentally compatible.
         let source = "congregation test\nspecification_version =\n";
         let errors = parser::parse_idp(source).unwrap_err();
 
