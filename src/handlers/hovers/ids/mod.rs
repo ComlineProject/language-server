@@ -232,9 +232,7 @@ fn written_reach(project: &Project, names: &Names, namespace: &[String]) -> Vec<
         .map(|absolute_namespace| ResolvedUse {
             resolved: ResolvedImport {
                 absolute_namespace,
-                schema_path: None,
                 symbols: vec![],
-                alias: None,
             },
             alias: None,
             span: (0, 0),

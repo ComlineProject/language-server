@@ -9,14 +9,11 @@
 //! is percent-encoded, which is fine here: a real namespace segment is an
 //! identifier, never containing a character that would be encoded.
 
-use std::collections::HashMap;
 use std::path::Path;
 
 use comline_core::package::layout;
 use comline_core::schema::idl::grammar::{Declaration, Document};
-use comline_core::schema::ir::compiler::import_resolver::{
-    use_brings_into_scope, ImportResolver, ResolvedImport,
-};
+use comline_core::schema::ir::compiler::import_resolver::{resolve_path, ResolvedImport};
 use lsp_types::{Range, TextEdit, Url};
 
 use crate::analysis::modules::in_use_statement;
@@ -77,41 +74,15 @@ pub struct ResolvedUse {
 /// indistinguishable here. The second is an error, which is `import_check`'s to
 /// report.
 pub fn resolved_imports(document: &Document, current_namespace: &[String]) -> Vec<ResolvedUse> {
-    let resolver = ImportResolver::new(vec![], HashMap::new(), None);
-
     document
         .0
         .iter()
         .filter_map(|decl| match &decl.value {
-            Declaration::Use(use_stmt) => {
-                let resolved = resolver
-                    .resolve_namespace(&use_stmt.path, current_namespace)
-                    .ok()?;
-                let alias = use_stmt.alias.as_ref().map(|a| a.name.text.clone());
-                Some(ResolvedUse {
-                    resolved,
-                    alias,
-                    span: decl.span,
-                })
-            }
-            Declaration::Import(import) => {
-                // The legacy `import pkg::Type` form - same shape as an
-                // absolute `use`, just without `resolve_namespace`'s
-                // self/parent/package handling (the legacy grammar rule
-                // predates those prefixes entirely).
-                let absolute_namespace: Vec<String> =
-                    import.path().split("::").map(String::from).collect();
-                Some(ResolvedUse {
-                    resolved: ResolvedImport {
-                        absolute_namespace,
-                        schema_path: None,
-                        symbols: vec![],
-                        alias: None,
-                    },
-                    alias: None,
-                    span: decl.span,
-                })
-            }
+            Declaration::Use(use_stmt) => Some(ResolvedUse {
+                resolved: resolve_path(&use_stmt.path, current_namespace, None),
+                alias: use_stmt.alias.as_ref().map(|a| a.name.text.clone()),
+                span: decl.span,
+            }),
             _ => None,
         })
         .collect()
@@ -168,6 +139,21 @@ pub fn resolve_symbol<'a>(
     }
 
     None
+}
+
+/// Whether a `use` brings `name` into scope, by the older, wider reading, where
+/// a whole-namespace `use` brings in every name the schema has.
+fn use_brings_into_scope(
+    resolved: &ResolvedImport,
+    remaining: &[String],
+    alias: Option<&str>,
+    name: &str,
+) -> bool {
+    match resolved.symbols.as_slice() {
+        [] => remaining.is_empty() || remaining.join("::") == name || alias == Some(name),
+        [only] if only == "*" => true,
+        symbols => symbols.iter().any(|symbol| symbol == name),
+    }
 }
 
 /// What [`resolve_symbol`] found: which sibling, and the symbol's real

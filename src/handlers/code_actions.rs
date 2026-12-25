@@ -1,8 +1,7 @@
 // Code actions handler - provides quick fixes and refactorings
 
 use crate::analysis::diagnostics::{
-    DUPLICATE_BLOCK, DUPLICATE_DECLARATION, FIX_DATA, MESSAGE_NOT_INTERPOLATED, MISSING_IMPORT,
-    UNRESOLVED_IMPORT,
+    DUPLICATE_BLOCK, DUPLICATE_DECLARATION, FIX_DATA, MESSAGE_NOT_INTERPOLATED, UNRESOLVED_IMPORT,
 };
 use crate::analysis::import_check;
 use crate::analysis::imports::add_use_edit;
@@ -20,9 +19,9 @@ use serde_json::json;
 
 /// Get code actions for a given range, with `other_files` (every other
 /// file in the package, plus its dependencies' and its `config.idp`) as the
-/// project: one "Add `use ...`" quick fix per file that declares a type used
-/// in range without being imported (the missing-import diagnostic's fix), and
-/// a "Change to ..." fix for an unresolved import's "did you mean".
+/// project: one "Add `use ...`" quick fix per file that declares a type or a
+/// validator used in range without being imported, and a "Change to ..." fix
+/// for an unresolved import's "did you mean".
 pub fn get_code_actions_with_project<S: ProjectSource>(
     source: &str,
     uri: &Url,
@@ -65,15 +64,10 @@ pub fn get_code_actions_with_project<S: ProjectSource>(
             continue;
         }
 
-        // A type is core's `reference::not-in-scope`, which carries the fix for
-        // the one schema that declares it; these are the fixes for each of
-        // several, and the other way to write it. A validator is the editor's
-        // own `import::missing`.
-        let code = match missing.validator {
-            true => MISSING_IMPORT,
-            false => NOT_IN_SCOPE.id,
-        };
-        let diagnostics = matching_diagnostics(params, range, code);
+        // Core's error carries the fix for the one schema that declares the
+        // name; these are the fixes for each of several, and the other way to
+        // write it.
+        let diagnostics = matching_diagnostics(params, range, NOT_IN_SCOPE.id);
 
         // Imported here under an alias: it is that name that is in scope.
         if let Some(alias) = &missing.imported_as {
@@ -535,6 +529,39 @@ mod tests {
         .map(|(t, _, _)| t)
         .collect();
         assert_eq!(titles, ["Add `use std::validators::StringBounds`"]);
+    }
+
+    /// Since core#298 a validator can be written by its path too, so a `use` of
+    /// its schema leaves two ways to reach it, as for a type.
+    #[test]
+    fn a_validator_can_be_written_through_the_namespace_a_use_brought_in() {
+        let api = "use package::rules\n\n@validators = [Short()]\ntype Name = string\n";
+        let api_uri = Url::parse("file:///pkg/src/api.ids").unwrap();
+        let others = [(
+            Url::parse("file:///pkg/src/rules.ids").unwrap(),
+            "validator Short for string {\n    validate {\n        \
+             assert(value.length < 9, f\"{value.name}\")\n    }\n}\n"
+                .to_string(),
+        )];
+
+        let cursor = Range::new(Position::new(2, 17), Position::new(2, 17));
+        let actions =
+            get_code_actions_with_project(api, &api_uri, &params(&api_uri, cursor), &others);
+        assert_eq!(
+            titles_and_edits(actions),
+            vec![
+                (
+                    "Add `use package::rules::Short`".to_string(),
+                    "use package::rules::Short\n".to_string(),
+                    1
+                ),
+                (
+                    "Write `rules::Short`".to_string(),
+                    "rules::Short".to_string(),
+                    2
+                ),
+            ]
+        );
     }
 
     #[test]

@@ -317,7 +317,7 @@ pub fn build_symbol_table(document: &Document, uri: &Url, source: &str) -> Symbo
                             .collect(),
                     )
                 }
-                Declaration::Import(_) | Declaration::Use(_) => {
+                Declaration::Use(_) => {
                     // Not a declaration that can be referred to by name.
                     continue;
                 }

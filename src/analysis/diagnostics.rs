@@ -1,10 +1,10 @@
 // Diagnostic generation — parse errors, `comline-core`'s validation pass,
-// and missing imports
+// and what a file's names and `use`s leave unresolved
 
 use std::collections::{BTreeSet, HashMap};
 
 use crate::analysis::generation;
-use crate::analysis::import_check::{self, MissingImport, UnresolvedImport, UnverifiedImport};
+use crate::analysis::import_check::{self, UnresolvedImport, UnverifiedImport};
 use crate::analysis::names::Names;
 use crate::analysis::project::Project;
 use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
@@ -31,10 +31,6 @@ use lsp_types::{
     Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, DiagnosticTag, Location,
     Range, TextEdit, Url,
 };
-
-/// The `code` of a missing-import diagnostic - what the quick fix in
-/// `handlers::code_actions` answers to.
-pub const MISSING_IMPORT: &str = "import::missing";
 
 /// The `code` of an unresolved-import diagnostic (its "did you mean" has a
 /// quick fix too).
@@ -292,17 +288,17 @@ impl validation::ImportLookup for ProjectImports<'_, '_> {
 
     fn validator_targets(&self, name: &str) -> Option<Vec<TypeRef>> {
         let (doc, real_name) = self.declaration(name)?;
-        declared_validator_targets(&self.project.docs[doc].document.0, &real_name)
+        declared_validator_targets(&self.names.scope(doc), &real_name)
     }
 
     fn alias_target(&self, name: &str) -> Option<TypeRef> {
         let (doc, real_name) = self.declaration(name)?;
-        declared_alias_target(&self.project.docs[doc].document.0, &real_name)
+        declared_alias_target(&self.names.scope(doc), &real_name)
     }
 
     fn validator_properties(&self, name: &str) -> Option<Vec<FrozenUnit>> {
         let (doc, real_name) = self.declaration(name)?;
-        declared_validator_properties(&self.project.docs[doc].document.0, &real_name)
+        declared_validator_properties(&self.names.scope(doc), &real_name)
     }
 
     fn is_stand_in(&self, name: &str) -> bool {
@@ -573,9 +569,7 @@ fn validation_diagnostics(
 
 /// Validation diagnostics for `project.docs[doc]` (a file that parsed
 /// cleanly), using what the package's other files reveal: core's own checks,
-/// told about the imports it can't see from one file, plus a
-/// missing-import error - in place of core's bare "Unknown type" - where a
-/// type declared in another file of the package is used without a `use`.
+/// told about the imports it can't see from one file.
 ///
 /// `names` are the project's: asking for every file of a package shares them.
 pub fn project_diagnostics_with<'a>(
@@ -627,20 +621,12 @@ pub fn project_diagnostics_with<'a>(
             vocabulary::DEPRECATIONS,
         ));
     }
-    diagnostics.extend(
-        check
-            .missing
-            .iter()
-            // A type is core's `reference::not-in-scope` (below); a validator
-            // in a `@validators` list isn't a type, which core doesn't check.
-            .filter(|m| m.validator)
-            .map(|m| missing_import_diagnostic(here.source, m)),
-    );
     // Core's own error for a bare path to one of the package's schemas, with
     // its fix (`package::` written in front), carried to the quick fix.
     diagnostics.extend(check.bare_own.iter().map(|d| from_core(here.source, d)));
     // Core's own errors for a name nothing brought into scope, a qualifier
-    // that isn't, and a name defined twice, with their fixes (core#290).
+    // that isn't, and a name defined twice, with their fixes (core#290,
+    // core#298).
     diagnostics.extend(check.references.iter().map(|d| from_core(here.source, d)));
     diagnostics.extend(
         check
@@ -1064,44 +1050,6 @@ fn import_diagnostic(
         byte_range_to_lsp_range(source, range.0, range.1),
         severity,
         Some(code),
-        message,
-    )
-}
-
-fn missing_import_diagnostic(source: &str, missing: &MissingImport) -> Diagnostic {
-    let name = &missing.name;
-    let message = match (&missing.imported_as, missing.candidates.as_slice()) {
-        (Some(alias), [first, ..]) => format!(
-            "`{name}` is imported here as `{alias}` — write `{alias}`, or add `use {}`",
-            first.use_path(name)
-        ),
-        (None, [only]) => {
-            let mut message = format!(
-                "`{name}` is declared in `{}` but not imported here — add `use {}`",
-                only.file,
-                only.use_path(name)
-            );
-            // A `use` here may already bring the schema in as a name to
-            // qualify with, which is the other way to reach it.
-            if let Some(written) = only.qualified(name) {
-                message.push_str(&format!(", or write `{written}`"));
-            }
-            message
-        }
-        (_, many) => format!(
-            "`{name}` is declared in {} but not imported here — add a `use` for one of them",
-            many.iter()
-                .map(|c| format!("`{}`", c.file))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    };
-
-    import_diagnostic(
-        source,
-        missing.range,
-        DiagnosticSeverity::ERROR,
-        MISSING_IMPORT,
         message,
     )
 }
@@ -1709,7 +1657,7 @@ struct User {
         )]);
         assert_eq!(messages.len(), 1, "{messages:?}");
         let (message, _, line, character) = &messages[0];
-        assert!(message.starts_with("Unknown validator 'Pos'"), "{message}");
+        assert!(message.starts_with("'Pos' is not in scope"), "{message}");
         assert_eq!((*line, *character), (0, 15));
     }
 
@@ -1916,7 +1864,10 @@ struct User {
         .collect();
         assert_eq!(
             messages,
-            ["`Bounds` is declared in `rules.ids` but not imported here — add `use package::rules::Bounds`"]
+            [
+                "'Bounds' is not in scope — 'Bounds' is declared in `package::rules`: \
+                 add `use package::rules::Bounds`, or write `package::rules::Bounds`"
+            ]
         );
 
         // Imported, it's found - and then its target is what's wrong.
@@ -1960,8 +1911,8 @@ struct User {
         assert_eq!(
             unimported,
             [
-                "`StringBounds` is declared in `validators.ids` but not imported here — \
-              add `use std::validators::StringBounds`"
+                "'StringBounds' is not in scope — 'StringBounds' is declared in `std::validators`: \
+                 add `use std::validators::StringBounds`, or write `std::validators::StringBounds`"
             ]
         );
 
@@ -2032,7 +1983,6 @@ struct User {
         // Explicit value assertions (not just "the constant is referenced
         // correctly" via the tests below) so an accidental revert to the
         // old bare-string codes is actually caught.
-        assert_eq!(MISSING_IMPORT, "import::missing");
         assert_eq!(UNRESOLVED_IMPORT, "import::unresolved");
         assert_eq!(UNVERIFIED_IMPORT, "import::unverified");
     }
