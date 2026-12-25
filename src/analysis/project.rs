@@ -7,9 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use comline_core::package::config::ir::frozen::FrozenUnit as ConfigUnit;
-use comline_core::schema::idl::grammar::{
-    Annotation, AnnotationValue, Declaration, Document, Field, Type,
-};
+use comline_core::schema::idl::grammar::{Declaration, Document, Field, Type};
 use comline_core::schema::idl::module_docs::module_docs;
 use comline_core::schema::ir::compiler::references::Scope;
 use lsp_types::{Location, Url};
@@ -738,85 +736,6 @@ fn named_types(ty: &Type) -> BTreeSet<&str> {
     }
 }
 
-/// Every named type written in `doc`'s type positions: its text as written
-/// (`Message`, or qualified `types::Message`) and the byte offset each
-/// occurrence starts at. A bare name is never matched inside a qualified one.
-pub(crate) fn named_type_sites(doc: &ProjectDoc) -> Vec<(String, usize)> {
-    let mut sites = BTreeSet::new();
-
-    for (span, ty) in type_spans(&doc.document) {
-        let (start, text) = clamped(doc.source, span);
-        for name in named_types(ty) {
-            for i in word_occurrences(text, name) {
-                if !text[..i].ends_with("::") && !text[i + name.len()..].starts_with("::") {
-                    sites.insert((start + i, name.to_string()));
-                }
-            }
-        }
-    }
-
-    sites
-        .into_iter()
-        .map(|(offset, name)| (name, offset))
-        .collect()
-}
-
-/// Each field's annotations, with the field's span.
-fn field_annotations(
-    fields: &[rust_sitter::Spanned<Field>],
-) -> impl Iterator<Item = ((usize, usize), Vec<&Annotation>)> {
-    fields.iter().map(|f| (f.span, f.annotations()))
-}
-
-/// Every validator a file names in a `@validators = [...]` list, called or
-/// bare, with the byte offset of each occurrence - on a field (of a struct or an error) or
-/// a `type` alias, the places core accepts the list.
-pub(crate) fn validator_sites(doc: &ProjectDoc) -> Vec<(String, usize)> {
-    let mut spans: Vec<((usize, usize), Vec<&Annotation>)> = Vec::new();
-    for decl in &doc.document.0 {
-        match &**decl {
-            Declaration::Struct(s) => spans.extend(field_annotations(s.fields())),
-            Declaration::Error(e) => spans.extend(field_annotations(e.fields())),
-            Declaration::TypeAlias(t) => spans.push((decl.span, t.annotations())),
-            _ => {}
-        }
-    }
-
-    let mut sites = BTreeSet::new();
-    for (span, annotations) in spans {
-        let names: BTreeSet<&str> = annotations
-            .iter()
-            .filter(|a| a.key.text == "validators")
-            .filter_map(|a| match &a.assignment.as_ref()?.value {
-                AnnotationValue::List(list) => {
-                    Some(list.items.iter().map(|call| call.name.text.as_str()))
-                }
-                AnnotationValue::Scalar(_) | AnnotationValue::Dict(_) => None,
-            })
-            .flatten()
-            .collect();
-
-        let (start, text) = clamped(doc.source, span);
-        for name in names {
-            for i in word_occurrences(text, name) {
-                // An entry in the list: `[Name(`, `, Name]`, a bare `Name,`.
-                let entry = text[i + name.len()..]
-                    .trim_start()
-                    .starts_with(['(', ',', ']']);
-                let listed = text[..i].trim_end().ends_with(['[', ',']);
-                if entry && listed {
-                    sites.insert((start + i, name.to_string()));
-                }
-            }
-        }
-    }
-
-    sites
-        .into_iter()
-        .map(|(offset, name)| (name, offset))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -849,27 +768,6 @@ mod tests {
             .collect();
         out.sort();
         out
-    }
-
-    #[test]
-    fn validator_sites_are_the_calls_in_a_validators_list() {
-        let all = files(&[(
-            "file:///a.ids",
-            "@validators = [Len(max = 3), Pos]\ntype T = string\n\nstruct S {\n    @validators = [ Len() ]\n    Len: string\n}\n",
-        )]);
-        let project = Project::new(all.iter());
-        let sites = validator_sites(&project.docs[0]);
-        let source = &all[0].1;
-        let at = |n: usize| source.match_indices("Len").nth(n).unwrap().0;
-        assert_eq!(
-            sites,
-            vec![
-                ("Len".to_string(), at(0)),
-                ("Pos".to_string(), source.find("Pos").unwrap()),
-                ("Len".to_string(), at(1)),
-            ],
-            "not the field named `Len`"
-        );
     }
 
     #[test]

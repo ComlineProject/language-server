@@ -564,6 +564,58 @@ mod tests {
         );
     }
 
+    /// Core's error carries a fix where one schema declares the name; with
+    /// several, there is one for each.
+    #[test]
+    fn every_kind_of_name_gets_a_fix_for_each_schema_that_declares_it() {
+        let declared = "struct User {\n    id: u64\n}\n\nconst LIMIT: u32 = 4\n\n\
+                        error Failed {\n    message = \"no\"\n}\n\n\
+                        validator Short for string {\n    validate {\n        \
+                        assert(value.length < 9, \"x\")\n    }\n}\n\nconst First: u32 = 1\n";
+        let others = ["a", "b"].map(|file| {
+            let uri = Url::parse(&format!("file:///pkg/src/{file}.ids")).unwrap();
+            (uri, declared.to_string())
+        });
+        let uri = Url::parse("file:///pkg/src/api.ids").unwrap();
+        for (name, source) in [
+            ("User", "struct S {\n    u: User\n}\n"),
+            ("LIMIT", "const MINE: u32 = LIMIT\n"),
+            ("LIMIT", "struct S {\n    name: char[max LIMIT]\n}\n"),
+            (
+                "Failed",
+                "protocol P {\n    function get() -> u64 ! Failed;\n}\n",
+            ),
+            ("Short", "@validators = [Short()]\ntype Name = string\n"),
+        ] {
+            let at = crate::util::byte_range_to_lsp_range(
+                source,
+                source.find(name).unwrap(),
+                source.find(name).unwrap(),
+            );
+            let titles: Vec<String> = titles_and_edits(get_code_actions_with_project(
+                source,
+                &uri,
+                &params(&uri, at),
+                &others,
+            ))
+            .into_iter()
+            .map(|(title, _, _)| title)
+            .collect();
+            assert_eq!(
+                titles,
+                ["a", "b"].map(|file| format!("Add `use package::{file}::{name}`")),
+                "{source}"
+            );
+        }
+
+        // An enum's variant is no constant's name, whatever is called that.
+        let source = "enum Kind {\n    First\n}\n\nstruct S {\n    kind: Kind = First\n}\n";
+        let at = source.rfind("First").unwrap();
+        let at = crate::util::byte_range_to_lsp_range(source, at, at);
+        let actions = get_code_actions_with_project(source, &uri, &params(&uri, at), &others);
+        assert!(actions.is_empty(), "{actions:?}");
+    }
+
     #[test]
     fn no_fix_away_from_the_missing_name() {
         let chat = "struct S {\n    m: Message\n    n: bool\n}\n";
