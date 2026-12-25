@@ -713,10 +713,7 @@ fn type_spans(document: &Document) -> Vec<((usize, usize), &Type)> {
             }
             Declaration::Const(c) => spans.push((c.type_def_span(), c.type_def())),
             Declaration::TypeAlias(t) => spans.push((t.target_type_span(), t.target_type())),
-            Declaration::Import(_)
-            | Declaration::Use(_)
-            | Declaration::Enum(_)
-            | Declaration::Settings(_) => {}
+            Declaration::Use(_) | Declaration::Enum(_) | Declaration::Settings(_) => {}
         }
     }
 

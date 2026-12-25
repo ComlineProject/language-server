@@ -7,11 +7,11 @@
 //! same at the top of its `config.idp` (see `comline_core::schema::idl::
 //! module_docs`); a directory with no schema of its own just lists what's in it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use comline_core::schema::idl::grammar::{Declaration, ScopedIdentifier, UsePath};
 use comline_core::schema::idl::vocabulary::{self, KeywordKind};
-use comline_core::schema::ir::compiler::import_resolver::ImportResolver;
+use comline_core::schema::ir::compiler::import_resolver;
 use lsp_types::Url;
 
 use crate::analysis::imports;
@@ -206,7 +206,7 @@ pub fn declarations(doc: &ProjectDoc) -> Vec<Declared> {
                 // An unnamed settings block applies implicitly to its own
                 // file and isn't a named, importable declaration.
                 Declaration::Settings(s) => (DeclKind::Settings, s.name()?, s.docstring()),
-                Declaration::Use(_) | Declaration::Import(_) => return None,
+                Declaration::Use(_) => return None,
             };
             Some(Declared { kind, name, docs })
         })
@@ -228,11 +228,8 @@ pub fn resolve_path(segments: &[String], legacy: bool, uri: &Url) -> Option<Vec<
     let path = UsePath::Absolute(ScopedIdentifier {
         text: format!("{}::_", segments.join("::")),
     });
-    let resolver = ImportResolver::new(vec![], HashMap::new(), None);
-    let mut namespace = resolver
-        .resolve_namespace(&path, &imports::namespace_of(uri))
-        .ok()?
-        .absolute_namespace;
+    let mut namespace =
+        import_resolver::resolve_path(&path, &imports::namespace_of(uri), None).absolute_namespace;
     namespace.pop();
     Some(namespace)
 }

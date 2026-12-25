@@ -209,13 +209,12 @@ fn test_primitive_type_completions() {
     }
 }
 #[test]
-fn keyword_completions_include_use_and_import() {
-    // Both are `KeywordKind::Declaration` in `vocabulary` but were
-    // missing from the old hand-maintained list's equivalent check in
-    // some call paths — explicit regression guard.
+fn keyword_completions_include_use() {
+    // `KeywordKind::Declaration` in `vocabulary`, but was missing from the
+    // old hand-maintained list's equivalent check in some call paths —
+    // explicit regression guard.
     let completions = get_keyword_completions();
     assert!(completions.iter().any(|c| c.label == "use"));
-    assert!(completions.iter().any(|c| c.label == "import"));
     // `function` is a real keyword but not a top-level declaration —
     // it only belongs inside a protocol body.
     assert!(!completions.iter().any(|c| c.label == "function"));

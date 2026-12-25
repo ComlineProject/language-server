@@ -9,9 +9,9 @@
 //! `FrozenUnit::Import`s for core's own validator ([`ImportCheck::scope`]).
 //!
 //! That is the older, wider reading of a `use`, where `use package::types`
-//! brings in every name `types` declares: core's validation and validator names
-//! go by it. Type names go by the Rust model (core#290), core's own rule, which
-//! [`Names`] asks it for.
+//! brings in every name `types` declares: core's validation goes by it. What a
+//! name written in the file means goes by the Rust model (core#290, core#298),
+//! core's own rule, which [`Names`] asks it for.
 //!
 //! Where the target of a glob or whole-namespace `use` isn't among those files
 //! (a dependency that isn't fetched, or a file the caller didn't pass), there
@@ -19,12 +19,12 @@
 //! given the benefit of the doubt - `comline build` sees everything and still
 //! catches a real mistake there; the editor shouldn't invent one.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use comline_core::diagnostics::Diagnostic as CoreDiagnostic;
 use comline_core::schema::idl::grammar::Declaration;
 use comline_core::schema::ir::compiler::import_resolver::{
-    absolute_first_segment, check_imports, ImportResolver, BARE_OWN_SCHEMA_PATH,
+    absolute_first_segment, check_imports, resolve_path, BARE_OWN_SCHEMA_PATH,
 };
 use comline_core::schema::ir::compiler::references::{
     Refusal, NOT_IN_SCOPE, QUALIFIER_NOT_IN_SCOPE,
@@ -46,7 +46,9 @@ pub struct ImportCheck {
     /// to the file's units before validation.
     pub scope: Vec<FrozenUnit>,
     /// Each use of a bare type or validator name that's declared in another
-    /// project file but not brought into scope by any `use` here.
+    /// project file but not brought into scope by any `use` here: core's
+    /// `reference::not-in-scope`, and what its quick fixes are made of (every
+    /// file that declares the name).
     pub missing: Vec<MissingImport>,
     /// Each `use` that doesn't resolve - `comline check` / `build` reject it.
     pub unresolved: Vec<UnresolvedImport>,
@@ -57,11 +59,10 @@ pub struct ImportCheck {
     /// (`use types::User`, for `use package::types::User`): core's own error
     /// for it, with its fix - see `bare_own_schema_paths`.
     pub bare_own: Vec<CoreDiagnostic>,
-    /// What core's reference rule refuses in the file (core#290): a name
-    /// nothing brought into scope, a qualifier that isn't in scope, a name
+    /// What core's reference rule refuses in the file (core#290, core#298): a
+    /// name nothing brought into scope, a qualifier that isn't in scope, a name
     /// defined twice - its own errors, with their fixes (see
-    /// [`Names::reference_errors`]). A bare type another file declares is
-    /// core's `reference::not-in-scope`, as `comline check` reports it.
+    /// [`Names::reference_errors`]).
     pub references: Vec<CoreDiagnostic>,
     /// The names core's validation must not also call unknown: those of
     /// [`ImportCheck::missing`] and of `references`, where the error is
@@ -100,11 +101,6 @@ pub struct MissingImport {
     /// binds only the alias (`use types::User as U` makes `U` usable, not
     /// `User`).
     pub imported_as: Option<String>,
-    /// A validator named in a `@validators` list, which core's reference rule
-    /// doesn't cover: the only name `import::missing` is still reported for.
-    /// A type is core's `reference::not-in-scope`; what is here for it is
-    /// what its quick fixes are made of (every file that declares it).
-    pub validator: bool,
 }
 
 /// A project file a missing name could be imported from.
@@ -113,8 +109,6 @@ pub struct Candidate {
     /// Whether the file is one of the package's own. Its schemas are reached
     /// as `package::...`; a dependency's and `std`'s by their own names.
     pub own: bool,
-    /// The file's name, for messages (`types.ids`).
-    pub file: String,
     /// How the file is written through a namespace a `use` here brought in
     /// (`types` after `use package::types`, `b::sub` after
     /// `use package::billing as b`), when one reaches it: the other fix to a
@@ -166,8 +160,6 @@ pub fn check_with(project: &Project, names: &Names, doc: usize) -> ImportCheck {
         .collect();
 
     let mut scope = Vec::new();
-    // Bare names some `use` here brings (or may bring) into scope.
-    let mut covered: BTreeSet<String> = BTreeSet::new();
     // Symbols imported under an alias: real name -> alias.
     let mut aliases: BTreeMap<String, String> = BTreeMap::new();
 
@@ -184,16 +176,14 @@ pub fn check_with(project: &Project, names: &Names, doc: usize) -> ImportCheck {
                     // Glob or whole namespace: everything the file declares.
                     for name in declared_names(sibling) {
                         scope.push(import(&sibling.namespace, &name, use_decl.span));
-                        covered.insert(name);
                     }
                 } else if items {
                     for item in &resolved.symbols {
                         scope.push(import(&sibling.namespace, item, use_decl.span));
-                        covered.insert(item.clone());
                     }
-                } else {
+                } else if let Some(alias) = &use_decl.alias {
                     // A single symbol - core already registers this one.
-                    covered.insert(single_symbol_name(use_decl, &remaining, &mut aliases));
+                    aliases.insert(remaining.join("::"), alias.clone());
                 }
             }
             Target::Outside => {
@@ -201,7 +191,6 @@ pub fn check_with(project: &Project, names: &Names, doc: usize) -> ImportCheck {
                     // Known without the file: the items are listed right here.
                     for item in &resolved.symbols {
                         scope.push(import(namespace, item, use_decl.span));
-                        covered.insert(item.clone());
                     }
                 } else if glob || namespace.len() == 1 {
                     // A glob, or a whole namespace (a one-segment path can't
@@ -209,7 +198,6 @@ pub fn check_with(project: &Project, names: &Names, doc: usize) -> ImportCheck {
                     // used here may come from it.
                     for name in &bare_sites {
                         scope.push(import(namespace, name, use_decl.span));
-                        covered.insert(name.to_string());
                     }
                     // Qualified uses of that namespace (`types::User`).
                     for (text, _) in &sites {
@@ -220,50 +208,32 @@ pub fn check_with(project: &Project, names: &Names, doc: usize) -> ImportCheck {
                             scope.push(FrozenUnit::Import((text.clone(), None, use_decl.span).into()));
                         }
                     }
-                } else {
+                } else if let (Some(alias), Some(symbol)) = (&use_decl.alias, namespace.last()) {
                     // `use a::b`: read as the symbol `b` (or its alias),
                     // which core already registers.
-                    covered.insert(single_symbol_name(
-                        use_decl,
-                        &namespace[namespace.len() - 1..],
-                        &mut aliases,
-                    ));
+                    aliases.insert(symbol.clone(), alias.clone());
                 }
             }
         }
     }
 
-    // Validators too: a `use` brings one in the same way, and core calls a
-    // missing one an unknown validator. A type is in scope by the Rust model
-    // (core#290), which is core's own rule, [`Names::scope`]; the older, wider
-    // reading of a `use` stays for what core still reads that way.
     let validators = validator_sites(here);
-    let named = sites
-        .iter()
-        .map(|site| (site, true))
-        .chain(validators.iter().map(|site| (site, false)));
-    let types = names.scope(doc);
+    let declares: [fn(&ProjectDoc, &str) -> bool; 2] = [declares_type, declares_validator];
+    let named = [&sites, &validators]
+        .into_iter()
+        .zip(declares)
+        .flat_map(|(sites, declares)| sites.iter().map(move |site| (site, declares)));
+    let names_here = names.scope(doc);
     let bindings = names::namespace_bindings(project, &here.imports);
 
     let mut missing = Vec::new();
-    for ((name, offset), is_type) in named {
-        if name.contains("::") || here.symbols.get_in(name, Namespace::Declaration).is_some() {
+    for ((name, offset), declares) in named {
+        if !matches!(
+            names_here.resolve(name),
+            Err(Refusal::NotInScope { namespace: false })
+        ) {
             continue;
         }
-        let in_scope = match is_type {
-            true => !matches!(
-                types.resolve(name),
-                Err(Refusal::NotInScope { namespace: false })
-            ),
-            false => covered.contains(name),
-        };
-        if in_scope {
-            continue;
-        }
-        let declares = match is_type {
-            true => declares_type as fn(&ProjectDoc, &str) -> bool,
-            false => declares_validator as fn(&ProjectDoc, &str) -> bool,
-        };
 
         let candidates: Vec<Candidate> = project
             .docs
@@ -273,15 +243,13 @@ pub fn check_with(project: &Project, names: &Names, doc: usize) -> ImportCheck {
             .map(|(_, d)| Candidate {
                 namespace: d.namespace.clone(),
                 own: d.dependency.is_none(),
-                file: file_name(d),
-                via: is_type.then(|| through(&bindings, &d.namespace)).flatten(),
+                via: through(&bindings, &d.namespace),
             })
             .collect();
 
         if let Some(first) = candidates.first() {
-            // Core would report this as a bare "Unknown type" (or
-            // validator); the missing
-            // `use` is reported instead, with where the type actually is.
+            // The reference rule reports it (below); core's validation must
+            // not also call it unknown.
             scope.push(import(
                 &first.namespace,
                 name,
@@ -292,7 +260,6 @@ pub fn check_with(project: &Project, names: &Names, doc: usize) -> ImportCheck {
                 range: (*offset, offset + name.len()),
                 candidates,
                 imported_as: aliases.get(name).cloned(),
-                validator: !is_type,
             });
         }
     }
@@ -367,7 +334,6 @@ fn resolution(
         return (vec![], vec![]);
     }
     let here = &project.docs[doc];
-    let resolver = ImportResolver::new(vec![], HashMap::new(), None);
 
     let top_level: BTreeSet<&str> = project
         .docs
@@ -399,17 +365,7 @@ fn resolution(
             continue;
         }
 
-        let resolved = match resolver.resolve_namespace(&use_stmt.path, &here.namespace) {
-            Ok(resolved) => resolved,
-            Err(detail) => {
-                unresolved.push(UnresolvedImport {
-                    range: span,
-                    detail,
-                    suggestion: None,
-                });
-                continue;
-            }
-        };
+        let resolved = resolve_path(&use_stmt.path, &here.namespace, None);
         let namespace = resolved.absolute_namespace.clone();
         let first = namespace.first().map(String::as_str).unwrap_or_default();
         let use_decl = ResolvedUse {
@@ -699,23 +655,6 @@ pub(crate) fn target_of(
     Target::Outside
 }
 
-/// The name a single-symbol `use` binds, the way core's validator registers
-/// it: the alias if there is one (recorded in `aliases`), else the symbol.
-fn single_symbol_name(
-    use_decl: &ResolvedUse,
-    remaining: &[String],
-    aliases: &mut BTreeMap<String, String>,
-) -> String {
-    let symbol = remaining.join("::");
-    match &use_decl.alias {
-        Some(alias) => {
-            aliases.insert(symbol, alias.clone());
-            alias.clone()
-        }
-        None => symbol,
-    }
-}
-
 /// Every name a file declares, the way core expands a glob or
 /// whole-namespace `use` (`declared_symbol_names`).
 ///
@@ -847,7 +786,6 @@ mod tests {
             "use package::types::Message",
             "use package::types::*",
             "use package::types::{Message, Kind}",
-            "import types::Message",
         ] {
             let source = format!("{header}\n\nstruct S {{\n    m: Message\n}}\n");
             let files = project(&[("file:///pkg/src/chat.ids", &source), TYPES]);
@@ -992,7 +930,6 @@ mod tests {
         assert_eq!(found.missing.len(), 1);
         assert_eq!(found.references.len(), 1, "{:?}", found.references);
         assert_eq!(found.references[0].code, NOT_IN_SCOPE);
-        assert!(!found.missing[0].validator);
         assert!(found.stand_ins.contains("Message"));
 
         // A name declared nowhere: core's own error, and no unknown type.
