@@ -186,7 +186,7 @@ pub fn from_core(source: &str, diagnostic: &comline_core::diagnostics::Diagnosti
 /// `message`, then core's `notes` (the chains behind a given-up guarantee,
 /// core#314) one to a line: a note has no place of its own to point at, so it
 /// is not related information, which needs a location, but text appended to
-/// the message, as `comline build` prints it after the help.
+/// the message, as `comline package build` prints it after the help.
 fn with_notes(message: String, notes: &[String]) -> String {
     if notes.is_empty() {
         return message;
@@ -301,7 +301,7 @@ impl validation::ImportLookup for EditorImports<'_, '_> {
 
 /// Semantic diagnostics from `comline-core`'s validation pass — undefined type
 /// references, duplicate declarations, and the like: the same checks
-/// `comline build` runs, on a document that parsed cleanly.
+/// `comline package build` runs, on a document that parsed cleanly.
 ///
 /// `units` are what validation reads. `written` is what the schema's author
 /// wrote, for settings enforcement: the package's own wire choices are its
@@ -565,7 +565,7 @@ pub fn project_diagnostics_with<'a>(
     diagnostics
 }
 
-/// A schema's units as `comline build` judges them: the package's wire
+/// A schema's units as `comline package build` judges them: the package's wire
 /// choices and what is given up frozen in, then the bounds pass.
 struct Judged {
     /// What validation reads.
@@ -738,7 +738,7 @@ pub fn package_unverified_diagnostics(names: &Names, manifest: &str) -> Vec<Diag
 /// editor's view can't see: the counterpart of core's `unverified::unseen`,
 /// which a build refuses. A build sees every file of the package and its
 /// dependencies; the editor sees the files it was given, so for it this is
-/// a warning, and `comline check` says whether it holds.
+/// a warning, and `comline package check` says whether it holds.
 pub const UNSEEN_IN_VIEW: &str = "unverified::unseen-in-view";
 
 /// A warning for each protocol of `units` with a chain that ends at what the
@@ -797,7 +797,7 @@ fn unseen_in_view(
                 ),
             )
             .with_help(
-                "the view can be incomplete: `comline check` sees the whole chain, \
+                "the view can be incomplete: `comline package check` sees the whole chain, \
                  and a build refuses what it can't see",
             )
             .with_notes(text::note(
@@ -840,7 +840,7 @@ pub(crate) fn package_wire(project: &Project, own: &[ConfigUnit]) -> PackageWire
 ///
 /// Core enforces this on the build path, which the language server does not
 /// run, so without this the editor would stay silent about a file that
-/// cannot build at all - the one disagreement with `comline build` worth
+/// cannot build at all - the one disagreement with `comline package build` worth
 /// going out of the way to avoid. The whole file is what's wrong, so it's
 /// reported at the top rather than at some span inside it.
 fn reserved_name_diagnostic(project: &Project, doc: usize) -> Option<Diagnostic> {
@@ -877,7 +877,7 @@ fn reserved_name_diagnostic(project: &Project, doc: usize) -> Option<Diagnostic>
     ))
 }
 
-/// Worded like core's own error, so the editor and `comline check` say the
+/// Worded like core's own error, so the editor and `comline package check` say the
 /// same thing.
 fn unresolved_import_diagnostic(source: &str, unresolved: &UnresolvedImport) -> Diagnostic {
     let mut message = format!("Unresolved import — {}", unresolved.detail);
@@ -1509,7 +1509,7 @@ struct User {
     }
 
     /// An imported validator's arguments are checked in the editor, against
-    /// the declaration its `use` brings in - as `comline build` does.
+    /// the declaration its `use` brings in - as `comline package build` does.
     #[test]
     fn an_imported_validators_arguments_are_checked() {
         let rules = (
@@ -1547,7 +1547,7 @@ struct User {
     );
 
     /// A validator and an alias from another file: the editor checks the
-    /// field against the validator's `for` the way `comline build` does,
+    /// field against the validator's `for` the way `comline package build` does,
     /// resolving the alias first - core alone would skip both as imported.
     #[test]
     fn an_imported_validator_is_checked_against_the_field_type() {
@@ -1609,7 +1609,7 @@ struct User {
     }
 
     /// The same for a type another file declares: the editor asks that file,
-    /// following its own `use`s on, as `comline build` does - core alone
+    /// following its own `use`s on, as `comline package build` does - core alone
     /// would take the imported name to carry data.
     #[test]
     fn an_array_of_an_imported_dataless_type_is_an_error() {
@@ -2153,7 +2153,7 @@ mod duplicate_declaration_tests {
 
     /// A schema namespace is `src`-relative and package-name-free
     /// throughout (see `imports::namespace_of`), so `src/chat.ids` in
-    /// package `app` is `chat` - the same string `comline build` puts in
+    /// package `app` is `chat` - the same string `comline package build` puts in
     /// the schema's own `FrozenUnit::Namespace`, and the same one you'd
     /// write in a `use`.
     #[test]
@@ -2586,7 +2586,7 @@ mod chain_tests {
 /// What `@unverified` is judged against (ComlineProject/language-server#108):
 /// the wire entries the package's manifest and its dependencies' declare, the
 /// package's `wire` defaults, and the bounds pass - the way
-/// `comline build` judges it, and no guess where the view can't.
+/// `comline package build` judges it, and no guess where the view can't.
 #[cfg(test)]
 mod unverified_judgement_tests {
     use super::*;

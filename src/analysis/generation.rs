@@ -3,7 +3,7 @@
 //! declared version: a warning at each use of a feature a declared
 //! language's generator refuses or generates without, the summary hovering
 //! the language in `config.idp` shows, and the problems with a declaration
-//! itself that `comline build` refuses.
+//! itself that `comline package build` refuses.
 //!
 //! It also shows what `comline generation` says about the package's
 //! connection beyond generating (`comline_codegen::checks`): the protocols
@@ -14,7 +14,7 @@
 //! The tables are the generators' own, proven by their conformance suite;
 //! nothing is generated here. A declared language this build has no
 //! generator for gets no feature warnings; its declaration gets an error,
-//! as `comline build` refuses it.
+//! as `comline package build` refuses it.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -50,7 +50,7 @@ pub const UNRESOLVED_TARGET: &str = "generation::unresolved-target";
 /// A declaration below what a dependency declares for the same language.
 pub const BELOW_DEPENDENCY: &str = "generation::below-dependency";
 /// A declaration past what its generator has verified - the same code
-/// `comline build` warns under, and settings can raise the same way.
+/// `comline package build` warns under, and settings can raise the same way.
 pub use comline_codegen::targets::UNVERIFIED_VERSION;
 
 fn registry() -> &'static Registry {
@@ -63,13 +63,13 @@ fn registry() -> &'static Registry {
     })
 }
 
-/// The generator for `language#version`, as `comline build` resolves it.
+/// The generator for `language#version`, as `comline package build` resolves it.
 pub fn resolve(language: &str, version: &str) -> Result<Resolved, Unresolved> {
     registry().resolve(language, version)
 }
 
 /// The oldest version this build's generator for `language` handles - what
-/// `comline new` scaffolds - or `None` when this build has none.
+/// `comline package new` scaffolds - or `None` when this build has none.
 pub fn floor(language: &str) -> Option<&'static str> {
     registry()
         .targets()
@@ -302,7 +302,7 @@ fn detail(language: &str, s: &Support) -> String {
     out
 }
 
-/// What `comline build` refuses or warns about in `manifest`'s
+/// What `comline package build` refuses or warns about in `manifest`'s
 /// `code_generation.languages` entries, at each entry: no generator handles
 /// it, a dependency declares more (`dependencies` holds each dependency's
 /// declarations, by name), or it's past what its generator has verified -
@@ -343,7 +343,7 @@ pub fn declaration_diagnostics(
                 push(
                     DiagnosticSeverity::ERROR,
                     UNRESOLVED_TARGET,
-                    format!("this build of comline has no {language} generator - `comline build` can't check `{target}`, and refuses it"),
+                    format!("this build of comline has no {language} generator - `comline package build` can't check `{target}`, and refuses it"),
                 );
                 continue;
             }

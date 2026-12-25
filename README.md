@@ -6,10 +6,10 @@ A Language Server Protocol (LSP) implementation for [Comline](https://github.com
 
 ### ✅ Fully Implemented
 
-- **Diagnostics** - Real-time syntax errors plus `comline-core`'s validation pass (undefined types, duplicate declarations, ...) — the same checks `comline build` runs. A type from another file of the package used without a `use` gets a specific error with an **"Add `use ...`" quick fix**; a `use` that reaches one of the package's own schemas by a bare path (`use types::User` instead of `use package::types::User`) is an error with a **"Write `package::…`" quick fix**; a type written against the Rust model (`reference::not-in-scope`, `reference::qualifier-not-in-scope`, `reference::defined-twice`) is core's own error with its **quick fix**
+- **Diagnostics** - Real-time syntax errors plus `comline-core`'s validation pass (undefined types, duplicate declarations, ...) — the same checks `comline package build` runs. A type from another file of the package used without a `use` gets a specific error with an **"Add `use ...`" quick fix**; a `use` that reaches one of the package's own schemas by a bare path (`use types::User` instead of `use package::types::User`) is an error with a **"Write `package::…`" quick fix**; a type written against the Rust model (`reference::not-in-scope`, `reference::qualifier-not-in-scope`, `reference::defined-twice`) is core's own error with its **quick fix**
 - **Whole-package analysis** - every `.ids` file in a package's `src/` takes part, open or not, kept current through file watching; each package only sees its own files
-- **Dependency packages** - the dependencies `config.idp` declares are indexed (path dependencies, and git pins `comline check` has fetched; the editor never fetches), so imports, hover, go-to-definition and completion work into them under the dependency's name. Unresolved imports are errors, worded like `comline check`'s, with a "did you mean" quick fix; imports of a dependency that isn't fetched yet are marked as not checked, and its `config.idp` entry says why. A dependency whose `@unverified` protocols aren't accepted is an error on its entry, with a quick fix that writes the `accept_unverified` line `comline deps accept` would
-- **Standard library** - `use std::…` resolves against the std embedded in `comline-core`, like a read-only dependency: hover, go-to-definition (into virtual `comline-std:` documents, whose text clients fetch with the `comline/stdSource` request), completion, and unresolved-import errors worded like `comline check`'s (`std has no schema matching 'std::htp::Request' - did you mean 'std::http'?`)
+- **Dependency packages** - the dependencies `config.idp` declares are indexed (path dependencies, and git pins `comline package check` has fetched; the editor never fetches), so imports, hover, go-to-definition and completion work into them under the dependency's name. Unresolved imports are errors, worded like `comline package check`'s, with a "did you mean" quick fix; imports of a dependency that isn't fetched yet are marked as not checked, and its `config.idp` entry says why. A dependency whose `@unverified` protocols aren't accepted is an error on its entry, with a quick fix that writes the `accept_unverified` line `comline deps accept` would
+- **Standard library** - `use std::…` resolves against the std embedded in `comline-core`, like a read-only dependency: hover, go-to-definition (into virtual `comline-std:` documents, whose text clients fetch with the `comline/stdSource` request), completion, and unresolved-import errors worded like `comline package check`'s (`std has no schema matching 'std::htp::Request' - did you mean 'std::http'?`)
 - **Module docs** - a schema documents itself with `//!` lines at its top, a package with the same at the top of its `config.idp`. Hover any segment of a path (`std`, `validators` in `use std::validators::StringBounds`, or in a qualified type name) for that module's docs, the modules below it and the types it declares; `use` completion shows the same docs beside each module and declaration. `std` and each of its modules are documented this way
 - **Connection sets** - `@connection = admin` (or `[admin, public]`) puts a protocol in a named set that runs on a connection of its own, and `config.idp`'s `connections` table gives a set a wire of its own. Completion after `@connection =` and inside its list offers the sets the package's protocols already name (and the table's), and a new entry of `connections` offers the sets it has no entry for; hover on a set name, or on its entry in `connections`, shows its member protocols and the envelope and handshake it runs on (its own, or the package's). Core's `connection::*` errors (`unassigned`, `not-on-a-connection`, `bad-set-name`, `name-taken`, `unsupported-wire`, `wire-mismatch`, `duplicate-set`, `empty-list`, and `unknown-set` on the `connections` entry) are reported where they are, with core's own fix where it has one, and a forbidden `@connection` is `settings::forbidden`. Sets are read from source; a dependency's, which the frozen IR will hold from IR format 4 (core#319), aren't known yet
 - **Document Symbols** - Hierarchical outline view of structs, enums, protocols, and constants
@@ -242,7 +242,7 @@ consumed by: the generated Rust client (`comline-rust`)
 ```
 
 A `use` path completes one segment at a time, resolved the way
-`comline check` resolves it:
+`comline package check` resolves it:
 
 ```comline
 use                        // → its dependencies, self / parent / package, std
@@ -255,12 +255,12 @@ use package::api::common::{Error,   // → what `api::common` declares that isn'
 The package's own schemas are reached only as `package::…`, `parent::…` or
 `self::…`, so they are offered under those and not at the top. A bare path to
 one of them (`use types::User`) is the error `import::bare-own-schema-path`,
-the same one `comline check` reports, and its quick fix writes `package::` in
+the same one `comline package check` reports, and its quick fix writes `package::` in
 front. The "Add `use …`" fix and a type's auto-import write `package::…` for the
 package's own schemas, and a dependency's or `std`'s path as it is.
 
 A dependency that isn't fetched yet is offered, marked as such, with nothing
-under it until `comline check` fetches it.
+under it until `comline package check` fetches it.
 
 A type is written as in Rust: a name in scope, or a path that starts with one or
 with a root. A whole-namespace `use` brings in only its own name, so after
