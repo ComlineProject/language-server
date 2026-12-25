@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use comline_core::schema::idl::vocabulary::{self, KeywordKind};
 use lsp_types::{
     Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range, TextEdit, Url, WorkspaceEdit,
 };
@@ -117,6 +118,13 @@ pub fn follows_keyword(before: &str, keyword: &str) -> bool {
         .trim_end()
         .strip_suffix(keyword)
         .is_some_and(|rest| !rest.ends_with(is_ident_char))
+}
+
+/// Whether `word` introduces a declaration: core's own list, and `function`,
+/// the one member of a declaration's body that is named as one.
+pub fn is_declaration_keyword(word: &str) -> bool {
+    word == "function"
+        || vocabulary::keyword(word).is_some_and(|k| k.kind == KeywordKind::Declaration)
 }
 
 /// Where the word that ends at byte `offset` starts: `offset` itself when no

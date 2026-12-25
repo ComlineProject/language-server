@@ -19,7 +19,7 @@ use crate::analysis::stdlib;
 use crate::analysis::symbols;
 use crate::analysis::symbols::Namespace;
 use crate::parser;
-use crate::util::{code_only, in_comment_or_string, position_to_offset};
+use crate::util::{code_only, in_comment_or_string, is_declaration_keyword, position_to_offset};
 use comline_core::config_value::{self, ValueType};
 use comline_core::schema::idl::annotations::{self, AnnotationScope};
 use comline_core::schema::idl::vocabulary::{self, KeywordKind};
@@ -329,7 +329,7 @@ fn qualified_item(doc: &ProjectDoc, name: &str, qualifier: &str) -> CompletionIt
     item
 }
 
-/// The `use`/`import` declarations in `source`, each parsed on its own, so
+/// The `use` declarations in `source`, each parsed on its own, so
 /// they're there even while the rest of the file doesn't parse.
 fn uses_in(source: &str, uri: &Url) -> Vec<ResolvedUse> {
     let namespace = imports::namespace_of(uri);
@@ -459,23 +459,6 @@ fn tokenize_prefix(cleaned: &str, offset: usize) -> Vec<(Tok<'_>, usize)> {
     toks
 }
 
-/// Whether `word` introduces a declaration — completion offers nothing
-/// while the identifier right after one of these is being typed (see
-/// [`CompletionContext::DeclarationName`]). Sourced from
-/// `vocabulary::KeywordKind::Declaration`, which also includes `use`/
-/// `import`; a `use` path never gets here, `use_path` completes it first.
-fn is_declaration_keyword(word: &str) -> bool {
-    match vocabulary::keyword(word) {
-        // `function` is the one `Member`-kind keyword followed by a
-        // user-chosen name (unlike its siblings `validate`/`message`,
-        // which aren't) — included explicitly rather than widening
-        // `Member` wholesale, which would wrongly swallow completions
-        // after those two as well.
-        Some(k) => k.kind == KeywordKind::Declaration || word == "function",
-        None => false,
-    }
-}
-
 /// Determine completion context based on position — a backward scan over
 /// tokens, not a full grammar parse, so it degrades gracefully on exactly
 /// the syntactically-incomplete text that's the norm while actively
@@ -498,7 +481,8 @@ fn determine_context(source: &str, offset: usize) -> CompletionContext {
     }
 
     // Naming something new: the identifier right after a
-    // declaration-introducing keyword.
+    // declaration-introducing keyword. (A `use` path never gets here,
+    // `use_path` completes it first.)
     if let Some(&(Tok::Word(w), _)) = toks.last() {
         if is_declaration_keyword(w) {
             return CompletionContext::DeclarationName;
@@ -811,11 +795,10 @@ fn function_keyword_completion() -> CompletionItem {
     }
 }
 
-/// The snippet a declaration keyword inserts — completion-specific
-/// (editor insertion mechanics), so it lives here rather than in
-/// `vocabulary`, which only describes *meaning*. Mirrors
-/// `annotation_insert_text`'s split. `None` (just `use`/`import`) falls
-/// back to inserting the bare keyword.
+/// The snippet a declaration keyword inserts — completion-specific (editor
+/// insertion mechanics), so it lives here rather than in `vocabulary`, which
+/// only describes *meaning*. Mirrors `annotation_insert_text`'s split. `None`
+/// (just `use`) falls back to inserting the bare keyword.
 fn keyword_snippet(text: &str) -> Option<&'static str> {
     match text {
         "struct" => Some("struct $1 {\n\t$0\n}"),

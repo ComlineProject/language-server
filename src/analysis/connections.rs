@@ -34,26 +34,10 @@ use crate::analysis::project::Project;
 use crate::analysis::source::{is_manifest, key_span, own_manifest, ProjectSource};
 use crate::analysis::symbols::Namespace;
 use crate::parser;
-use crate::util::code_only;
+use crate::util::{code_only, is_declaration_keyword};
 
 /// The annotation's key, as core spells it.
 pub use comline_core::schema::idl::annotations::CONNECTION;
-
-/// Words that start a declaration: where a set list that wasn't closed ends,
-/// and what an annotation attaches to.
-const DECLARATIONS: &[&str] = &[
-    "protocol",
-    "struct",
-    "enum",
-    "error",
-    "type",
-    "validator",
-    "settings",
-    "const",
-    "function",
-    "use",
-    "import",
-];
 
 /// A set's name as written in a `@connection`, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,7 +105,8 @@ fn protocol_after(text: &str, from: usize) -> Option<String> {
             i += 1;
             continue;
         };
-        if DECLARATIONS.contains(&word) {
+        // What an annotation attaches to.
+        if is_declaration_keyword(word) {
             if word != "protocol" {
                 return None;
             }
@@ -154,7 +139,8 @@ pub fn written(source: &str) -> Vec<Written> {
                     let Some((word, next)) = word_at(&text, i) else {
                         break;
                     };
-                    if DECLARATIONS.contains(&word) {
+                    // Where a list that wasn't closed ends.
+                    if is_declaration_keyword(word) {
                         break;
                     }
                     sets.push(SetRef {
@@ -168,7 +154,7 @@ pub fn written(source: &str) -> Vec<Written> {
                 }
                 end = i;
             } else if let Some((word, next)) = word_at(&text, i) {
-                if !DECLARATIONS.contains(&word) {
+                if !is_declaration_keyword(word) {
                     sets.push(SetRef {
                         name: word.to_string(),
                         span: (i, next),

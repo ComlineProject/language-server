@@ -215,15 +215,12 @@ pub fn declarations(doc: &ProjectDoc) -> Vec<Declared> {
 
 /// The namespace `segments` name when written in the file at `uri`, the way
 /// the build resolves a `use` path: `parent::common` is the sibling `common`.
-/// `None` for a `parent::` above the top. The legacy `import` predates
-/// relative prefixes, so its path is taken as written.
-pub fn resolve_path(segments: &[String], legacy: bool, uri: &Url) -> Option<Vec<String>> {
-    if legacy
-        || !segments
-            .first()
-            .is_some_and(|first| is_relative_prefix(first))
+pub fn resolve_path(segments: &[String], uri: &Url) -> Vec<String> {
+    if !segments
+        .first()
+        .is_some_and(|first| is_relative_prefix(first))
     {
-        return Some(segments.to_vec());
+        return segments.to_vec();
     }
     let path = UsePath::Absolute(ScopedIdentifier {
         text: format!("{}::_", segments.join("::")),
@@ -231,7 +228,7 @@ pub fn resolve_path(segments: &[String], legacy: bool, uri: &Url) -> Option<Vec<
     let mut namespace =
         import_resolver::resolve_path(&path, &imports::namespace_of(uri), None).absolute_namespace;
     namespace.pop();
-    Some(namespace)
+    namespace
 }
 
 /// `self`, `parent` or `package`: a path prefix, not a module's name.
@@ -241,12 +238,12 @@ pub fn is_relative_prefix(segment: &str) -> bool {
 
 /// The module namespace the path segment at `offset` names, plus its byte
 /// range, if `offset` is positioned somewhere a module name - not a bare
-/// declaration reference - can be written: inside a `use`/`import` line, or
-/// continuing with `::` either way. `None` otherwise, and also when the
-/// segment instead names a declaration in its parent module (the ordinary,
-/// symbol-based lookup handles that one). The one place this detection
-/// lives, so hover and go-to-definition can't disagree about which
-/// positions are "a module" versus "a declaration".
+/// declaration reference - can be written: inside a `use` line, or continuing
+/// with `::` either way. `None` otherwise, and also when the segment instead
+/// names a declaration in its parent module (the ordinary, symbol-based lookup
+/// handles that one). The one place this detection lives, so hover and
+/// go-to-definition can't disagree about which positions are "a module" versus
+/// "a declaration".
 pub fn path_module_at(
     source: &str,
     uri: &Url,
@@ -257,9 +254,9 @@ pub fn path_module_at(
         return None;
     }
     let at = path_at(source, offset)?;
-    let keyword = statement_keyword(source, offset);
+    let in_use = in_use_statement(source, offset);
     // A lone word is a path only in a `use` line (`use types`).
-    if !(at.continues || at.segments.len() > 1 || keyword.is_some())
+    if !(at.continues || at.segments.len() > 1 || in_use)
         || follows_keyword(&source[..at.range.0], "as")
     {
         return None;
@@ -267,14 +264,11 @@ pub fn path_module_at(
 
     // In a type position, a name a `use` of this file brought in is a path
     // prefix too (`b` in `b::Invoice`, after `use package::billing::api as b`).
-    let namespace = match keyword {
-        None => through_binding(project, uri, &at.segments),
-        Some(_) => None,
+    let binding = match in_use {
+        true => None,
+        false => through_binding(project, uri, &at.segments),
     };
-    let namespace = match namespace {
-        Some(namespace) => namespace,
-        None => resolve_path(&at.segments, keyword == Some("import"), uri)?,
-    };
+    let namespace = binding.unwrap_or_else(|| resolve_path(&at.segments, uri));
 
     if !at.continues {
         let (last, parent) = namespace.split_last()?;
@@ -299,21 +293,18 @@ fn through_binding(project: &Project, uri: &Url, segments: &[String]) -> Option<
     Some(namespace.into_iter().chain(rest.iter().cloned()).collect())
 }
 
-/// Whether the line `offset` is on is a `use` or an `import`.
+/// Whether the line `offset` is on is a `use`.
 pub(crate) fn in_use_statement(source: &str, offset: usize) -> bool {
-    statement_keyword(source, offset).is_some()
-}
-
-/// `use` or `import` when the line `offset` is on starts with it.
-fn statement_keyword(source: &str, offset: usize) -> Option<&'static str> {
     let line_start = source[..offset.min(source.len())]
         .rfind('\n')
         .map_or(0, |i| i + 1);
-    let line = source[line_start..].trim_start();
-    ["use", "import"].into_iter().find(|keyword| {
-        line.strip_prefix(keyword)
-            .is_some_and(|rest| rest.starts_with(char::is_whitespace))
-    })
+    starts_with_use(source[line_start..].trim_start())
+}
+
+/// Whether `line` starts with the word `use`.
+pub(crate) fn starts_with_use(line: &str) -> bool {
+    line.strip_prefix("use")
+        .is_some_and(|rest| rest.starts_with(char::is_whitespace))
 }
 
 #[cfg(test)]
@@ -477,39 +468,26 @@ mod tests {
     #[test]
     fn relative_paths_resolve_like_the_build() {
         let uri = Url::parse("file:///pkg/src/api/v1/user.ids").unwrap();
+        let top_level: Vec<String> = vec![];
+        assert_eq!(resolve_path(&ns("parent"), &uri), ns("api::v1"));
         assert_eq!(
-            resolve_path(&ns("parent"), false, &uri),
-            Some(ns("api::v1"))
+            resolve_path(&ns("parent::common"), &uri),
+            ns("api::v1::common")
         );
+        assert_eq!(resolve_path(&ns("self"), &uri), ns("api::v1::user"));
+        assert_eq!(resolve_path(&ns("package"), &uri), top_level);
         assert_eq!(
-            resolve_path(&ns("parent::common"), false, &uri),
-            Some(ns("api::v1::common"))
-        );
-        assert_eq!(
-            resolve_path(&ns("self"), false, &uri),
-            Some(ns("api::v1::user"))
-        );
-        assert_eq!(resolve_path(&ns("package"), false, &uri), Some(vec![]));
-        assert_eq!(
-            resolve_path(&ns("shared::models"), false, &uri),
-            Some(ns("shared::models"))
-        );
-        assert_eq!(
-            resolve_path(&ns("parent"), true, &uri),
-            Some(ns("parent")),
-            "`import` has no prefixes"
+            resolve_path(&ns("shared::models"), &uri),
+            ns("shared::models")
         );
         let top = Url::parse("file:///pkg/src/types.ids").unwrap();
         assert_eq!(
-            resolve_path(&ns("parent"), false, &top),
-            Some(vec![]),
+            resolve_path(&ns("parent"), &top),
+            top_level,
             "one up from a top-level schema"
         );
         // Like the build: only the leading segment is a prefix, a second `parent`
         // is a module's name.
-        assert_eq!(
-            resolve_path(&ns("parent::parent"), false, &top),
-            Some(ns("parent"))
-        );
+        assert_eq!(resolve_path(&ns("parent::parent"), &top), ns("parent"));
     }
 }
