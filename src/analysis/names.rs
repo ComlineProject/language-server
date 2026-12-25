@@ -18,6 +18,7 @@
 //! ([`Names::units`], [`Names::imports`]): what validation reads in the editor
 //! is what it reads in a build.
 
+use std::cell::Ref;
 use std::collections::BTreeSet;
 
 use comline_core::diagnostics::Diagnostic as CoreDiagnostic;
@@ -25,7 +26,7 @@ use comline_core::package::config::idl::grammar as config_grammar;
 use comline_core::package::config::ir::context::ProjectContext;
 use comline_core::schema::ir::compiler::alias_resolution::check_aliases;
 use comline_core::schema::ir::compiler::annotation_forms::check_annotation_forms;
-use comline_core::schema::ir::compiler::bounds::check_bounds;
+use comline_core::schema::ir::compiler::bounds::{self, check_bounds, Foreign, Strict};
 use comline_core::schema::ir::compiler::import_resolver::{check_imports, ProjectImports};
 use comline_core::schema::ir::compiler::interpreter::incremental::IncrementalInterpreter;
 use comline_core::schema::ir::compiler::references::{
@@ -35,6 +36,8 @@ use comline_core::schema::ir::context::SchemaContext;
 use comline_core::schema::ir::frozen::unit::FrozenUnit;
 use comline_core::schema::ir::frozen::unit_items::Error;
 use comline_core::schema::ir::provenance::Provenance;
+use comline_core::schema::ir::unverified::chain::{Chains, PackageRef, Tails};
+use comline_core::schema::ir::unverified::Acknowledgement;
 use comline_core::utils::codemap::CodeMap;
 
 use crate::analysis::imports::ResolvedUse;
@@ -136,9 +139,9 @@ impl<'p, 'a> Names<'p, 'a> {
     }
 
     /// The other schema (an index into the project's files) that declares what
-    /// `name`, as a unit of `docs[doc]` holds it, names, and its name there.
-    pub fn declaration(&self, doc: usize, name: &str) -> Option<(usize, String)> {
-        let (schema, declared) = self.scope(doc).frozen_elsewhere(name)?;
+    /// `name`, as a unit of `scope`'s file holds it, names, and its name there.
+    fn declaration(&self, scope: &Scope, name: &str) -> Option<(usize, String)> {
+        let (schema, declared) = scope.frozen_elsewhere(name)?;
         let namespace = &schema.borrow().namespace;
         let index = self
             .project
@@ -146,6 +149,121 @@ impl<'p, 'a> Names<'p, 'a> {
             .iter()
             .position(|d| d.namespace == *namespace)?;
         Some((index, declared))
+    }
+
+    /// What `name`, as a unit of `docs[doc]` holds it, is to core's bounds pass
+    /// where another file declares it: whether the type holds a value without a
+    /// maximum, and the markers that cover all it holds. Only those of the same
+    /// package count, as in a build, which keeps its own lookup to itself.
+    /// `scope` is the file's own ([`Names::scope`]).
+    pub fn foreign(&self, doc: usize, scope: &Scope, name: &str) -> Foreign {
+        let Some((declared_in, symbol)) = self.declaration(scope, name) else {
+            return Foreign::Bounded;
+        };
+        let schema = self.bounds_of(declared_in);
+        let unbounded = schema.unbounded.borrow();
+        if unbounded
+            .as_ref()
+            .is_some_and(|types| !types.contains(&symbol))
+        {
+            return Foreign::Bounded;
+        }
+        let acknowledged = schema.acknowledged.borrow();
+        let markers = acknowledged
+            .as_ref()
+            .and_then(|types| types.get(&symbol))
+            .filter(|_| self.of_one_package(doc, declared_in));
+        let Some(markers) = markers else {
+            return Foreign::Unbounded;
+        };
+        let from_here = |marker: &Acknowledgement| Acknowledgement {
+            path: format!("{}::{}", schema.namespace_joined(), marker.path),
+            ..marker.clone()
+        };
+        Foreign::Acknowledged(markers.iter().map(from_here).collect())
+    }
+
+    /// What the chain through `name`, as a unit of `docs[doc]` holds it,
+    /// continues with (core#314): each path to a cause that the file declaring
+    /// it found, as this package's own or as its dependency's. What the view
+    /// has no chain for (a cycle of imports, or a type it can't tell) is unseen.
+    pub fn tails(&self, doc: usize, scope: &Scope, name: &str) -> Tails {
+        let Some((declared_in, symbol)) = self.declaration(scope, name) else {
+            return Tails::Unseen {
+                package: None,
+                why: format!("the editor's view doesn't have the declaration of `{name}`"),
+            };
+        };
+        let package = match self.project.docs[declared_in].dependency {
+            Some(name) if !self.of_one_package(doc, declared_in) => PackageRef::named(name, None),
+            _ => PackageRef::own(),
+        };
+        let schema = self.bounds_of(declared_in);
+        let recorded = schema.decl_chains.borrow();
+        match recorded.as_ref().and_then(|types| types.get(&symbol)) {
+            Some(recorded) if !recorded.chains.is_empty() => {
+                let mut all = Chains {
+                    truncated: recorded.truncated,
+                    ..Chains::default()
+                };
+                for chain in recorded.chains.clone() {
+                    all.add(if package.is_own() {
+                        chain
+                    } else {
+                        chain.rebased(&package)
+                    });
+                }
+                Tails::Seen(all)
+            }
+            _ => Tails::Unseen {
+                why: format!(
+                    "`{symbol}` holds a value without a maximum, and the editor's view has no chain behind it"
+                ),
+                package: (!package.is_own()).then_some(package),
+            },
+        }
+    }
+
+    fn of_one_package(&self, doc: usize, other: usize) -> bool {
+        self.project.docs[doc].dependency == self.project.docs[other].dependency
+    }
+
+    /// The schema of `docs[doc]` with what a build records of its types for the
+    /// schemas that use them: those that hold a value without a maximum, the
+    /// markers that cover it and the chains to it. Worked out once, under the
+    /// settings of the file's own package. Until then nothing is recorded, which
+    /// is what a cycle of imports reads: like a build, it fails closed.
+    fn bounds_of(&self, doc: usize) -> Ref<'_, SchemaContext> {
+        let schema = self.context.schema_contexts[doc].borrow();
+        if schema.frozen_schema.borrow().is_none() {
+            let here = &self.project.docs[doc];
+            let mut units = self.units(doc);
+            // A chain names a dependency beside the schema, which goes by the
+            // name it has there.
+            if here.dependency.is_some() {
+                units[0] = FrozenUnit::Namespace(here.namespace[1..].join("::"));
+            }
+            // `std` has no settings of its own: each package compiles it.
+            let settings = here
+                .dependency
+                .and_then(|name| self.project.dependency_settings.get(name))
+                .unwrap_or(&self.project.settings);
+            bounds::apply_default_bounds(&mut units, settings);
+            *schema.frozen_schema.borrow_mut() = Some(units.clone());
+
+            let scope = self.scope(doc);
+            let foreign = |name: &str| self.foreign(doc, &scope, name);
+            let tails = |name: &str| self.tails(doc, &scope, name);
+            let imported = |name: &str| !matches!(foreign(name), Foreign::Bounded);
+            let unbounded = bounds::unbounded_declarations(&units, &imported);
+            let acknowledged = bounds::acknowledged_declarations(&units, &foreign);
+            let strict = Strict::default();
+            let bounded = bounds::check_bounded_chained(&mut units, &foreign, &tails, &strict);
+            *schema.unbounded.borrow_mut() = Some(unbounded);
+            *schema.acknowledged.borrow_mut() = Some(acknowledged);
+            *schema.decl_chains.borrow_mut() = Some(bounded.chains.declarations);
+        }
+        schema
     }
 
     /// Whether `docs[doc]` has a `*` of a schema that doesn't parse right now:

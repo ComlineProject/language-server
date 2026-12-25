@@ -1,7 +1,7 @@
 // Diagnostic generation — parse errors, `comline-core`'s validation pass,
 // and what a file's names and `use`s leave unresolved
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 use crate::analysis::generation;
 use crate::analysis::import_check::{self, UnresolvedImport, UnverifiedImport};
@@ -22,7 +22,6 @@ use comline_core::schema::ir::compiler::Compile;
 use comline_core::schema::ir::frozen::types::TypeRef;
 use comline_core::schema::ir::frozen::unit::FrozenUnit;
 use comline_core::schema::ir::frozen::unit_items;
-use comline_core::schema::ir::unverified::chain::{Chains, PackageRef, Tails};
 use comline_core::schema::ir::validation;
 use comline_core::settings::{SettingsDict, SettingsSpans};
 use lsp_types::{
@@ -225,6 +224,14 @@ struct EditorImports<'p, 'a> {
     stand_ins: BTreeMap<String, (usize, usize)>,
 }
 
+impl EditorImports<'_, '_> {
+    /// Whether the view holds all that the file's markers cover. Where it
+    /// doesn't, one only seems to give nothing up, and that isn't claimed.
+    fn sees_all_marked(&self) -> bool {
+        self.stand_ins.is_empty() && self.names.project().wire_entries_for(self.doc).complete
+    }
+}
+
 impl validation::ImportLookup for EditorImports<'_, '_> {
     fn reaches(&self, name: &str) -> bool {
         self.core.reaches(name)
@@ -289,8 +296,8 @@ impl validation::ImportLookup for EditorImports<'_, '_> {
 /// wrote, for settings enforcement: the package's own wire choices are its
 /// choices, not the schema's, so the envelope it freezes in is not in it
 /// (core keeps the same two). `beside` is what a build checks beside
-/// validation: how the schema is written ([`Names::form_errors`]) and its "no
-/// value without a maximum" (`bounds::check_bounded`).
+/// validation: how the schema is written ([`Names::form_errors`]) and what it
+/// gives up ([`Judged::diagnostics`]).
 /// `package_settings` are the package-level settings (empty when there's no
 /// manifest in view), and `uri` is this document's own, for the same-file
 /// `related_information` of a two-site error (see the `secondary`-span
@@ -304,7 +311,7 @@ fn validation_diagnostics(
     beside: Vec<comline_core::diagnostics::Diagnostic>,
     package_settings: &SettingsDict,
     uri: &Url,
-    imports: &dyn validation::ImportLookup,
+    imports: &EditorImports,
 ) -> Vec<Diagnostic> {
     // The `settings` block's own checks - duplicate and conflicting keys,
     // a bad `mode` value, an unrecognised key, a wrongly-typed value. The
@@ -320,10 +327,9 @@ fn validation_diagnostics(
     let mut errors = match validation::validate_with(units, imports) {
         Ok(mut warnings) => {
             // "Marked `@unverified` but gives nothing up" and "lists a
-            // guarantee it doesn't give up" are claims about what the
-            // protocol's wire entries establish. Over a view that can't see them
-            // all, a protocol only seems to give nothing up: no claim.
-            if !imports.wire_entries().complete {
+            // guarantee it doesn't give up" are claims about all the
+            // protocol reaches.
+            if !imports.sees_all_marked() {
                 warnings.retain(|w| !UNVERIFIED_CLAIMS_NOT_GIVEN_UP.contains(&w.code.id));
             }
             // No real build to fail here, unlike the CLI's compile pass -
@@ -493,9 +499,9 @@ pub fn project_diagnostics_with<'a>(
         doc,
         stand_ins: check.stand_ins,
     };
-    let judged = judged_units(project, names, doc, &units);
+    let judged = judged_units(&units, &imports);
     let mut beside = names.form_errors(doc);
-    beside.extend(judged.bounds);
+    beside.extend(judged.diagnostics);
     let mut diagnostics = validation_diagnostics(
         here.source,
         &here.document,
@@ -556,8 +562,9 @@ struct Judged {
     /// What the schema's author wrote, plus the handshake and what's given up:
     /// what settings enforcement reads. Without the package's envelope.
     written: Vec<FrozenUnit>,
-    /// Where a value has no maximum and nothing gives up bounded size.
-    bounds: Vec<comline_core::diagnostics::Diagnostic>,
+    /// Where a value has no maximum and nothing gives up bounded size, what
+    /// strict mode refuses, and what core advises of the markers.
+    diagnostics: Vec<comline_core::diagnostics::Diagnostic>,
 }
 
 /// `units` (the file's own, frozen with no package behind them) the way the
@@ -568,30 +575,29 @@ struct Judged {
 ///    handshake makes it look its own;
 /// 2. the package's handshake, then what each marked or package-covered
 ///    protocol gives up (`unverified::freeze_with`, from the wire entries the
-///    package sees);
+///    package sees), which strict mode wants acknowledged beside the setting
+///    where a package setting gives it up;
 /// 3. the package's envelope - after the snapshot [`Judged::written`] is;
 /// 4. default bounds from the package's settings, then `check_bounded`, which
-///    adds bounded size to what a marked protocol gives up, and says where an
-///    unmarked one reaches a value without a maximum.
+///    adds bounded size to what a marked protocol gives up, says where an
+///    unmarked one reaches a value without a maximum, and where a marker
+///    could sit narrower (an error in strict mode).
 ///
 /// With no manifest to say what the package's wire or settings are (none in
 /// view, or one that can't be read, or whose `settings` didn't resolve), the
 /// file is judged as it was before: by its own units alone.
-fn judged_units<'a>(
-    project: &Project<'a>,
-    names: &Names<'_, 'a>,
-    doc: usize,
-    units: &[FrozenUnit],
-) -> Judged {
+fn judged_units(units: &[FrozenUnit], imports: &EditorImports) -> Judged {
     use comline_core::package::config::ir::frozen as config;
-    use comline_core::schema::ir::compiler::bounds::{self, Foreign, Strict};
+    use comline_core::schema::ir::compiler::{bounds, strict};
     use comline_core::schema::ir::unverified;
 
     let alone = || Judged {
         units: units.to_vec(),
         written: units.to_vec(),
-        bounds: vec![],
+        diagnostics: vec![],
     };
+    let EditorImports { names, doc, .. } = *imports;
+    let project = names.project();
     let here = &project.docs[doc];
     let (Some(own), None, None) = (
         project.config.as_deref(),
@@ -607,6 +613,8 @@ fn judged_units<'a>(
     let inherits = unverified::inherits(&judged);
     wire.freeze_handshake(&mut judged);
     unverified::freeze_with(&mut judged, &wire_entries, config::unverified(own), &inherits);
+    let strict = bounds::Strict::of(&judged, &project.settings);
+    let mut diagnostics = strict::check_package_default(&judged, &strict, &wire_entries, &inherits);
     let mut written = judged.clone();
     // `@connection` isn't frozen, so the permission to write it is judged
     // on units it is put back on.
@@ -614,34 +622,38 @@ fn judged_units<'a>(
     wire.freeze_envelope(&mut judged);
 
     bounds::apply_default_bounds(&mut judged, &project.settings);
-    let sizes = ImportedBounds::new(project, names);
-    let foreign = |name: &str| {
-        if sizes.imported(doc, name) {
-            Foreign::Unbounded
-        } else {
-            Foreign::Bounded
-        }
-    };
-    let tails = |name: &str| sizes.tails(doc, name);
+    let scope = names.scope(doc);
+    let foreign = |name: &str| names.foreign(doc, &scope, name);
+    let tails = |name: &str| names.tails(doc, &scope, name);
     // The judgement is `check_bounded`'s; the chains are found beside it, for
     // the notes of its errors and for what the view can't see.
     let own_name = match project.name.as_str() {
         "" => "this package",
         name => name,
     };
-    let bounded = bounds::check_bounded_chained_in(
-        &mut judged,
-        &foreign,
-        &tails,
-        &Strict::default(),
-        own_name,
+    let bounded =
+        bounds::check_bounded_chained_in(&mut judged, &foreign, &tails, &strict, own_name);
+    diagnostics.extend(bounded.errors);
+    diagnostics.extend(bounded.strict);
+    diagnostics.extend(strict::check_keyed(&judged, &strict));
+    diagnostics.extend(unseen_in_view(&judged, &bounded.chains.protocols, own_name));
+    let mut advice = bounded.hints;
+    if imports.sees_all_marked() {
+        advice.extend(bounded.warnings);
+    }
+    // As the settings raise or silence it.
+    let (advice, raised) = resolve_diagnostic_overrides(
+        &judged,
+        advice,
+        &project.settings,
+        &SettingsSpans::default(),
     );
-    let mut unbounded = bounded.errors;
-    unbounded.extend(unseen_in_view(&judged, &bounded.chains.protocols, own_name));
+    diagnostics.extend(advice);
+    diagnostics.extend(raised);
     Judged {
         units: judged,
         written,
-        bounds: unbounded,
+        diagnostics,
     }
 }
 
@@ -749,148 +761,6 @@ pub(crate) fn package_wire(
         })
         .collect();
     PackageWire::of(own, written.iter().map(Vec::as_slice))
-}
-
-/// Whether a type another file declares holds a value without a maximum
-/// (core's `SchemaContext::unbounded`), which `check_bounded` asks of every
-/// type a schema names that it doesn't declare. Worked out in the file that
-/// declares it, under the settings of its own package, from the declarations
-/// its own `use`s bring in.
-struct ImportedBounds<'p, 'a> {
-    project: &'p Project<'a>,
-    names: &'p Names<'p, 'a>,
-    /// Per file: `None` while it's being worked out, which is what a cycle of
-    /// imports reads, and which answers yes: like core, it fails closed.
-    unbounded: std::cell::RefCell<HashMap<usize, Option<BTreeSet<String>>>>,
-    /// Per file: the chains behind each of its declarations that holds a value
-    /// without a maximum (core#314), with the same `None` for a cycle, which
-    /// the chains through it can't be told of.
-    chains: std::cell::RefCell<HashMap<usize, Option<HashMap<String, Chains>>>>,
-}
-
-impl<'p, 'a> ImportedBounds<'p, 'a> {
-    fn new(project: &'p Project<'a>, names: &'p Names<'p, 'a>) -> Self {
-        Self {
-            project,
-            names,
-            unbounded: Default::default(),
-            chains: Default::default(),
-        }
-    }
-
-    /// Whether `name`, as written in `docs[doc]`, is another file's type that
-    /// holds a value without a maximum.
-    fn imported(&self, doc: usize, name: &str) -> bool {
-        let Some((declared_in, real_name)) = self.names.declaration(doc, name) else {
-            return false;
-        };
-        if declared_in == doc {
-            return false;
-        }
-        if !self.unbounded.borrow().contains_key(&declared_in) {
-            self.unbounded.borrow_mut().insert(declared_in, None);
-            let found = self.declarations(declared_in);
-            self.unbounded.borrow_mut().insert(declared_in, Some(found));
-        }
-        match &self.unbounded.borrow()[&declared_in] {
-            Some(found) => found.contains(&real_name),
-            None => true,
-        }
-    }
-
-    /// What the chain through `name`, as written in `docs[doc]`, continues
-    /// with: each path the file that declares it found to a cause, taken into
-    /// this package as its own or as its dependency's. What the view has no
-    /// chain for (a cycle of imports, or a type it can't tell) is unseen.
-    fn tails(&self, doc: usize, name: &str) -> Tails {
-        let Some((declared_in, symbol)) = self.names.declaration(doc, name) else {
-            return Tails::Unseen {
-                package: None,
-                why: format!("the editor's view doesn't have the declaration of `{name}`"),
-            };
-        };
-        let package = match self.project.docs[declared_in].dependency {
-            Some(dependency) => PackageRef::named(dependency, None),
-            None => PackageRef::own(),
-        };
-        let recorded = self
-            .declaration_chains(declared_in)
-            .and_then(|chains| chains.get(&symbol).cloned());
-        match recorded {
-            Some(recorded) if !recorded.chains.is_empty() => {
-                let mut all = Chains {
-                    truncated: recorded.truncated,
-                    ..Chains::default()
-                };
-                for chain in recorded.chains {
-                    all.add(if package.is_own() {
-                        chain
-                    } else {
-                        chain.rebased(&package)
-                    });
-                }
-                Tails::Seen(all)
-            }
-            _ => Tails::Unseen {
-                why: format!(
-                    "`{symbol}` holds a value without a maximum, and the editor's view has no chain behind it"
-                ),
-                package: (!package.is_own()).then_some(package),
-            },
-        }
-    }
-
-    /// The chains behind the declarations of `docs[doc]` that hold a value
-    /// without a maximum, found where they are declared; `None` while that is
-    /// being worked out, which is what a cycle of imports reads.
-    fn declaration_chains(&self, doc: usize) -> Option<HashMap<String, Chains>> {
-        if let Some(known) = self.chains.borrow().get(&doc) {
-            return known.clone();
-        }
-        self.chains.borrow_mut().insert(doc, None);
-        let found = self.found_chains(doc);
-        self.chains.borrow_mut().insert(doc, Some(found.clone()));
-        Some(found)
-    }
-
-    fn found_chains(&self, doc: usize) -> HashMap<String, Chains> {
-        use comline_core::schema::ir::compiler::bounds::{self, Foreign, Strict};
-
-        let here = &self.project.docs[doc];
-        let mut units = self.names.units(doc);
-        let settings = match here.dependency {
-            Some(name) => self.project.dependency_settings.get(name),
-            None => Some(&self.project.settings),
-        };
-        bounds::apply_default_bounds(&mut units, settings.unwrap_or(&self.project.settings));
-        let foreign = |name: &str| {
-            if self.imported(doc, name) {
-                Foreign::Unbounded
-            } else {
-                Foreign::Bounded
-            }
-        };
-        let tails = |name: &str| self.tails(doc, name);
-        bounds::check_bounded_chained_in(&mut units, &foreign, &tails, &Strict::default(), "")
-            .chains
-            .declarations
-    }
-
-    /// The types `docs[doc]` declares that hold a value without a maximum.
-    fn declarations(&self, doc: usize) -> BTreeSet<String> {
-        use comline_core::schema::ir::compiler::bounds;
-
-        let here = &self.project.docs[doc];
-        let mut units = self.names.units(doc);
-        let settings = match here.dependency {
-            Some(name) => self.project.dependency_settings.get(name),
-            None => Some(&self.project.settings),
-        };
-        bounds::apply_default_bounds(&mut units, settings.unwrap_or(&self.project.settings));
-        bounds::unbounded_declarations(&units, &|name| self.imported(doc, name))
-            .into_iter()
-            .collect()
-    }
 }
 
 /// A file whose own name core refuses to compile.
@@ -2682,33 +2552,60 @@ mod unverified_judgement_tests {
     /// Allows `@unverified`, as a package that uses it has to.
     const ALLOWS: &str = "settings = { annotations = { unverified = { allowed = true } } }\n";
 
+    fn code_of(diagnostic: &Diagnostic) -> &str {
+        match &diagnostic.code {
+            Some(NumberOrString::String(code)) => code,
+            other => panic!("no code: {other:?}"),
+        }
+    }
+
     /// Every message the package's `src/chat.ids` gets, with its code.
     fn found(files: &[SourceFile], chat: &Url) -> Vec<(String, String)> {
         let project = Project::new(files);
         let doc = project.index_of(chat).expect("chat.ids parses");
         project_diagnostics(&project, doc)
             .into_iter()
-            .map(|d| {
-                let code = match d.code {
-                    Some(NumberOrString::String(code)) => code,
-                    other => panic!("no code: {other:?}"),
-                };
-                (code, d.message)
-            })
+            .map(|d| (code_of(&d).to_string(), d.message))
             .collect()
     }
 
-    /// A package in memory: its manifest (after the header) and `chat.ids`.
+    /// A package in memory: its manifest (after the header) and its schemas,
+    /// `chat` among them. What starts with `shared/` is the dependency's of
+    /// that name.
+    fn files(manifest: &str, schemas: &[(&str, &str)]) -> Vec<SourceFile> {
+        let uri = |path: String| Url::parse(&format!("file:///{path}")).unwrap();
+        let header = "specification_version = 1";
+        let mut files = vec![SourceFile::local(
+            uri("pkg/config.idp".to_string()),
+            format!("congregation pkg\n{header}\n{manifest}"),
+        )];
+        for (name, text) in schemas {
+            files.push(match name.strip_prefix("shared/") {
+                Some("config") => SourceFile::of_dependency(
+                    uri("shared/config.idp".to_string()),
+                    format!("congregation shared\n{header}\n{text}"),
+                    "shared",
+                    vec!["shared".to_string()],
+                ),
+                Some(name) => SourceFile::of_dependency(
+                    uri(format!("shared/src/{name}.ids")),
+                    text.to_string(),
+                    "shared",
+                    vec!["shared".to_string(), name.to_string()],
+                ),
+                None => SourceFile::local(uri(format!("pkg/src/{name}.ids")), text.to_string()),
+            });
+        }
+        files
+    }
+
+    fn chat_uri() -> Url {
+        Url::parse("file:///pkg/src/chat.ids").unwrap()
+    }
+
+    /// What `chat.ids`, the only schema of a package, gets.
     fn package(manifest: &str, chat: &str) -> Vec<(String, String)> {
-        let chat_uri = Url::parse("file:///pkg/src/chat.ids").unwrap();
-        let files = [
-            SourceFile::local(
-                Url::parse("file:///pkg/config.idp").unwrap(),
-                format!("congregation pkg\nspecification_version = 1\n{manifest}"),
-            ),
-            SourceFile::local(chat_uri.clone(), chat.to_string()),
-        ];
-        found(&files, &chat_uri)
+        found(&files(manifest, &[("chat", chat)]), &chat_uri())
     }
 
     fn says(found: &[(String, String)], code: &str) -> bool {
@@ -2777,33 +2674,167 @@ mod unverified_judgement_tests {
     /// it, which is what marks the protocol.
     #[test]
     fn an_unbounded_type_another_file_declares_is_given_up_by_its_protocol() {
-        let files = |chat: &str| {
-            [
-                SourceFile::local(
-                    Url::parse("file:///pkg/config.idp").unwrap(),
-                    format!("congregation pkg\nspecification_version = 1\n{ALLOWS}"),
-                ),
-                SourceFile::local(
-                    Url::parse("file:///pkg/src/models.ids").unwrap(),
-                    "struct Note {\n    text: string\n}\n".to_string(),
-                ),
-                SourceFile::local(
-                    Url::parse("file:///pkg/src/chat.ids").unwrap(),
-                    chat.to_string(),
-                ),
-            ]
-        };
-        let chat_uri = Url::parse("file:///pkg/src/chat.ids").unwrap();
-
         // Marked: it gives bounded size up, so the marker isn't for nothing.
+        let models = "struct Note {\n    text: string\n}\n";
         let marked = "use package::models::Note\n\n@unverified = \"notes are free text\"\n\
             protocol Chat {\n    function post(note: Note);\n}\n";
-        let found = found(&files(marked), &chat_uri);
+        let files = files(ALLOWS, &[("models", models), ("chat", marked)]);
+        let found = found(&files, &chat_uri());
         assert!(!nothing_given_up(&found), "{found:?}");
         assert!(says(&found, "unverified::bounded-size"), "{found:?}");
         // The editor has the other file, so it sees the whole chain: nothing
         // is unseen.
         assert!(!says(&found, UNSEEN_IN_VIEW), "{found:?}");
+    }
+
+    /// A marker on a type covers what the package's other files do with it, and
+    /// not what another package's do.
+    #[test]
+    fn a_marker_covers_its_type_in_the_other_files_of_its_package() {
+        const BLOB: &str = "@unverified(bounded_size = \"the old gateway\")\ntype Blob = u8[]\n";
+        let chat =
+            |uses: &str| format!("{uses}\nprotocol Chat {{\n    function send(blob: Blob);\n}}\n");
+        let own = chat("use package::types::Blob\n");
+        let through = "use package::types::Blob\n\nstruct Letter {\n    blob: Blob\n}\n";
+        for schemas in [
+            [("types", BLOB), ("mid", ""), ("chat", &own)],
+            [
+                ("types", BLOB),
+                ("mid", through),
+                ("chat", &own.replace("types::Blob", "mid::Letter as Blob")),
+            ],
+        ] {
+            let found = found(&files(ALLOWS, &schemas), &chat_uri());
+            // Given up, and acknowledged where the type is.
+            let codes: Vec<&str> = found.iter().map(|(code, _)| code.as_str()).collect();
+            assert_eq!(codes, ["unverified::bounded-size"], "{found:?}");
+        }
+
+        let depends = "dependencies = {\n    shared = {\n        path = \"../shared\"\n    }\n}\n";
+        let outer = "use package::types::Blob\n\nstruct Outer {\n    blob: Blob\n}\n";
+        let schemas = [
+            ("shared/config", ALLOWS),
+            ("shared/types", BLOB),
+            ("shared/outer", outer),
+            ("chat", &chat("use shared::outer::Outer as Blob\n")),
+        ];
+        let found = found(&files(&format!("{ALLOWS}{depends}"), &schemas), &chat_uri());
+        let [(code, message)] = &found[..] else {
+            panic!("{found:?}")
+        };
+        assert_eq!(code, "bounds::unbounded");
+        assert!(
+            message.contains("The marker in `shared` doesn't count here")
+                && message.contains("\n    shared::outer::Outer.blob\n  → shared::types::Blob "),
+            "{message}"
+        );
+    }
+
+    /// Strict mode (`annotations.unverified.strict`), wherever it is set: the
+    /// keyed form, on the innermost element that holds the cause.
+    #[test]
+    fn strict_mode_wants_a_marker_keyed_and_innermost() {
+        const STRICT: &str =
+            "settings = { annotations = { unverified = { allowed = true strict = true } } }\n";
+        const IN_FILE: &str = "settings {\n    annotations.unverified.strict = true\n}\n\n";
+        const NO_HANDSHAKE: &str = "wire = { handshake = \"none\" }\n";
+        let on_function = "protocol Chat {\n    @unverified(bounded_size = \"x\")\n    \
+            function say(text: string);\n}\n";
+        let on_argument = |marker: &str| {
+            format!("protocol Chat {{\n    function say({marker} text: string);\n}}\n")
+        };
+        let on_protocol = "@unverified(schema_agreement = \"x\", wire_agreement = \"x\")\n\
+            protocol Chat {\n    function ping(n: u32);\n}\n";
+        let keyed = on_argument("@unverified(bounded_size = \"x\")");
+        let plain = on_argument("@unverified = \"x\"");
+        for (manifest, chat, refused) in [
+            (STRICT.to_string(), keyed.clone(), None),
+            (
+                STRICT.to_string(),
+                plain.clone(),
+                Some("unverified::strict-keyed"),
+            ),
+            (
+                STRICT.to_string(),
+                on_function.to_string(),
+                Some("unverified::strict-scope"),
+            ),
+            (
+                ALLOWS.to_string(),
+                format!("{IN_FILE}{plain}"),
+                Some("unverified::strict-keyed"),
+            ),
+            // What a package setting gives up is acknowledged beside it.
+            (
+                format!("{STRICT}{NO_HANDSHAKE}"),
+                on_protocol.to_string(),
+                Some("unverified::strict-scope"),
+            ),
+            // And without strict mode, all of them build.
+            (ALLOWS.to_string(), plain, None),
+            (ALLOWS.to_string(), on_function.to_string(), None),
+            (
+                format!("{ALLOWS}{NO_HANDSHAKE}"),
+                on_protocol.to_string(),
+                None,
+            ),
+        ] {
+            let files = files(&manifest, &[("chat", &chat)]);
+            let project = Project::new(&files);
+            let errors: Vec<String> = project_diagnostics(&project, 0)
+                .iter()
+                .filter(|d| d.severity == Some(DiagnosticSeverity::ERROR))
+                .map(|d| code_of(d).to_string())
+                .collect();
+            assert_eq!(errors, Vec::from_iter(refused), "{manifest}{chat}");
+        }
+    }
+
+    /// Core's advice on a marker: one that could sit narrower, and one that
+    /// gives nothing up, at the level the settings give it.
+    #[test]
+    fn advice_on_a_marker_takes_the_level_the_settings_give() {
+        let wide = "protocol Chat {\n    @unverified(bounded_size = \"x\")\n    \
+            function say(text: string);\n}\n";
+        let idle =
+            "struct Note {\n    @unverified(bounded_size = \"x\")\n    text: char[max 9]\n}\n";
+        const NARROWER: &str = "unverified::narrower-placement";
+        const NOTHING: &str = "unverified::nothing-given-up";
+        for (chat, code, own) in [
+            (wide, NARROWER, DiagnosticSeverity::HINT),
+            (idle, NOTHING, DiagnosticSeverity::WARNING),
+        ] {
+            for (level, shown) in [
+                (None, Some(own)),
+                (Some("error"), Some(DiagnosticSeverity::ERROR)),
+                (Some("allow"), None),
+            ] {
+                let levels = level.map_or(String::new(), |level| {
+                    format!(" diagnostics = {{ \"{code}\" = {{ level = \"{level}\" }} }}")
+                });
+                let settings = ALLOWS.replace(" }\n", &format!("{levels} }}\n"));
+                let files = files(&settings, &[("chat", chat)]);
+                let project = Project::new(&files);
+                let severity = project_diagnostics(&project, 0)
+                    .iter()
+                    .find(|d| code_of(d) == code)
+                    .and_then(|d| d.severity);
+                assert_eq!(severity, shown, "{settings}{chat}");
+            }
+        }
+
+        // Of a type the view can't tell, it isn't said.
+        let unknown = idle.replace("char[max 9]", "Text");
+        assert!(!nothing_given_up(&package(ALLOWS, &unknown)));
+        let broken = format!("use package::types::Text\n\n{unknown}");
+        let schemas = [
+            ("types", "type Text = string\nstruct {"),
+            ("chat", broken.as_str()),
+        ];
+        assert!(!nothing_given_up(&found(
+            &files(ALLOWS, &schemas),
+            &chat_uri()
+        )));
     }
 
     /// A temporary package directory, removed when it goes.
