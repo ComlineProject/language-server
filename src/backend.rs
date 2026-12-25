@@ -808,7 +808,9 @@ impl LanguageServer for Backend {
         };
 
         if is_comline_toml(&uri) {
-            let manifest = file_dir(&uri).and_then(|dir| manifest_in(&dir));
+            let manifest = self
+                .generated_package(&uri)
+                .and_then(|dir| manifest_in(&dir));
             let manifest_text = manifest.as_ref().and_then(|m| self.text_of(m));
             let actions = crate::handlers::comline_toml::code_actions(
                 &document.text,
