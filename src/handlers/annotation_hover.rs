@@ -6,8 +6,7 @@
 // markdown block, not `MarkedString::from_language_code` — the legacy
 // LanguageString variant renders with noticeably less visual distinction
 // than an inline ```comline fence (confirmed against the real widget via
-// the ComlineProject/hover-sketch scratch tooling); see unit_hover.rs
-// for the same choice made the same way.
+// the ComlineProject/hover-sketch scratch tooling).
 use lsp_types::{Hover, MarkedString};
 
 pub struct AnnotationHover {
@@ -52,8 +51,8 @@ impl AnnotationHover {
 
     /// Like `note`, but prefixed with a warning glyph — the only
     /// available way to flag something as cautionary rather than merely
-    /// informational, since color isn't an option (see unit_hover.rs's
-    /// module comment).
+    /// informational, since color isn't an option: VS Code's hover
+    /// sanitizer strips `style=` attributes.
     pub fn warning(mut self, text: impl Into<String>) -> Self {
         self.notes.push(format!("⚠️ {}", text.into()));
         self

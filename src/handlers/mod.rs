@@ -6,13 +6,11 @@ pub mod formatting;
 pub mod references;
 pub mod rename;
 pub mod semantic_tokens;
-pub mod signature_help;
 pub mod symbols;
 pub mod annotation_hover;
 pub mod comline_toml;
 pub mod hovers;
 pub mod protocol_summary;
-pub mod unit_hover;
 
 use comline_core::settings::catalog;
 use lsp_types::{Documentation, Hover, HoverContents, MarkedString, MarkupContent, MarkupKind};
