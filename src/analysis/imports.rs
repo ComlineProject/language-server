@@ -26,18 +26,7 @@ use lsp_types::{Position, Range, TextEdit, Url};
 /// namespace by construction.
 pub struct ProjectFile<'a> {
     pub uri: &'a Url,
-    pub source: &'a str,
     pub namespace: Vec<String>,
-}
-
-impl<'a> ProjectFile<'a> {
-    pub fn new(uri: &'a Url, source: &'a str) -> Self {
-        Self {
-            uri,
-            source,
-            namespace: namespace_of(uri),
-        }
-    }
 }
 
 /// Derive a namespace from a file's URI: `layout::schemas_root_for` finds
@@ -222,7 +211,6 @@ mod tests {
         static URI: std::sync::OnceLock<Url> = std::sync::OnceLock::new();
         ProjectFile {
             uri: URI.get_or_init(|| Url::parse("file:///t.ids").unwrap()),
-            source: "",
             namespace: namespace.iter().map(|s| s.to_string()).collect(),
         }
     }

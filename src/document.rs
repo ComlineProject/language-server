@@ -71,11 +71,6 @@ impl DocumentStore {
     pub fn all(&self) -> Vec<Document> {
         self.documents.iter().map(|entry| entry.value().clone()).collect()
     }
-
-    /// Check if a document exists
-    pub fn contains(&self, uri: &Url) -> bool {
-        self.documents.contains_key(uri)
-    }
 }
 
 impl Default for DocumentStore {

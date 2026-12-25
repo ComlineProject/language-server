@@ -25,7 +25,7 @@ use std::collections::BTreeSet;
 use comline_core::diagnostics::Diagnostic as CoreDiagnostic;
 use comline_core::package::config::idl::grammar as config_grammar;
 use comline_core::package::config::ir::context::ProjectContext;
-use comline_core::schema::ir::compiler::references::{check_references, Refusal, Resolved, Scope};
+use comline_core::schema::ir::compiler::references::{check_references, Resolved, Scope};
 use comline_core::schema::ir::context::SchemaContext;
 use comline_core::schema::ir::frozen::types::TypeRef;
 use comline_core::schema::ir::frozen::unit::FrozenUnit;
@@ -33,7 +33,7 @@ use comline_core::utils::codemap::CodeMap;
 
 use crate::analysis::import_check::importable_names;
 use crate::analysis::imports::ResolvedUse;
-use crate::analysis::project::{Project, Target};
+use crate::analysis::project::Project;
 use crate::analysis::stdlib;
 use crate::analysis::symbols::Namespace;
 
@@ -82,36 +82,6 @@ impl<'p, 'a> Names<'p, 'a> {
     pub fn scope(&self, doc: usize) -> Scope<'_> {
         let doc = &self.project.docs[doc];
         Scope::new(&doc.document.0, &doc.namespace, &self.context)
-    }
-
-    /// What `written`, a type name in `docs[doc]`, names, or why nothing.
-    pub fn resolve(&self, doc: usize, written: &str) -> Result<Resolved, Refusal> {
-        self.scope(doc).resolve(written)
-    }
-
-    /// The declaration `written`, a type name in `docs[doc]`, names, when the
-    /// project holds it.
-    pub fn target(&self, doc: usize, written: &str) -> Option<Target> {
-        self.target_in(&self.scope(doc), written)
-    }
-
-    /// [`Names::target`], in a scope already built.
-    pub fn target_in(&self, scope: &Scope<'_>, written: &str) -> Option<Target> {
-        let (namespace, name) = scope.resolve(written).ok()?.target?;
-        self.target_of(&namespace, &name)
-    }
-
-    /// The symbol `name` of the schema `namespace`.
-    fn target_of(&self, namespace: &[String], name: &str) -> Option<Target> {
-        let doc = self
-            .project
-            .docs
-            .iter()
-            .position(|d| d.namespace == namespace)?;
-        let symbol = self.project.docs[doc]
-            .symbols
-            .index_in(name, Namespace::Declaration)?;
-        Some(Target { doc, symbol })
     }
 
     /// The schema (an index into the project's files) and the name in it that
@@ -318,7 +288,7 @@ mod tests {
         let all = app(source);
         let project = Project::new(all.iter());
         let doc = project.index_of(&Url::parse("file:///pkg/src/app.ids").unwrap())?;
-        Names::of(&project).resolve(doc, written).ok()?.target
+        Names::of(&project).scope(doc).resolve(written).ok()?.target
     }
 
     fn ns(path: &str) -> Vec<String> {

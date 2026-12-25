@@ -1250,7 +1250,7 @@ struct User {
 }
 "#;
         let result = parser::parse(source).unwrap();
-        assert!(result.has_errors());
+        assert!(!result.errors.is_empty());
 
         let diagnostics = generate_diagnostics(source, &result.errors);
         assert!(!diagnostics.is_empty());
@@ -1265,7 +1265,7 @@ struct User {
 }
 "#;
         let result = parser::parse(source).unwrap();
-        assert!(!result.has_errors());
+        assert!(result.errors.is_empty());
 
         let diagnostics = generate_diagnostics(source, &result.errors);
         assert!(diagnostics.is_empty());
@@ -1387,7 +1387,7 @@ struct User {
         // spurious semantic errors) — only the parse diagnostic.
         let source = "struct User {\n    name string\n}\n";
         let result = parser::parse(source).unwrap();
-        assert!(result.has_errors());
+        assert!(!result.errors.is_empty());
         let d = all_diagnostics(source, &result.errors, result.document.as_ref());
         assert!(!d.is_empty());
     }
