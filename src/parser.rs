@@ -1,13 +1,13 @@
-use anyhow::Result;
 use comline_core::package::config::idl::grammar::{self as idp_grammar, Congregation};
 use comline_core::schema::idl::grammar::{self, Document};
+use rust_sitter::errors::ParseError;
 
 /// Parse result containing AST or errors
 pub struct ParseResult {
     /// Parsed AST document (if successful)
     pub document: Option<Document>,
     /// Parse errors (if any)
-    pub errors: Vec<rust_sitter::errors::ParseError>,
+    pub errors: Vec<ParseError>,
 }
 
 impl ParseResult {
@@ -21,7 +21,7 @@ impl ParseResult {
 }
 
 /// Parse Comline schema source code
-pub fn parse(source: &str) -> Result<ParseResult> {
+pub fn parse(source: &str) -> anyhow::Result<ParseResult> {
     tracing::debug!("Parsing {} byte(s) of source", source.len());
 
     match grammar::parse(source) {
@@ -42,47 +42,16 @@ pub fn parse(source: &str) -> Result<ParseResult> {
     }
 }
 
-/// Parse result for a `.idp` (package/congregation config) source — same
-/// shape as [`ParseResult`], over `Congregation` instead of `Document`.
-/// Diagnostics-only today: unlike `.ids`, there is no safe semantic
-/// validation pass to run alongside this — `comline-core`'s interpreter
-/// (`package::config::ir::interpreter::freezing`) `panic!`s on malformed
-/// input rather than returning a recoverable error, so it is never called
-/// from here (would crash the server on every malformed `.idp` keystroke).
-pub struct IdpParseResult {
-    pub document: Option<Congregation>,
-    pub errors: Vec<rust_sitter::errors::ParseError>,
-}
-
-impl IdpParseResult {
-    pub fn has_errors(&self) -> bool {
-        !self.errors.is_empty()
-    }
-}
-
 /// Parse `.idp` package/congregation config source code.
-pub fn parse_idp(source: &str) -> Result<IdpParseResult> {
-    tracing::debug!("Parsing {} byte(s) of .idp source", source.len());
-
-    match idp_grammar::parse(source) {
+pub fn parse_idp(source: &str) -> Result<Congregation, Vec<ParseError>> {
+    let parsed = idp_grammar::parse(source);
+    match &parsed {
         Ok(congregation) => {
-            tracing::debug!(
-                "Parse successful: congregation '{}'",
-                congregation.name.value
-            );
-            Ok(IdpParseResult {
-                document: Some(congregation),
-                errors: vec![],
-            })
+            tracing::debug!("Parsed .idp: congregation '{}'", congregation.name.value)
         }
-        Err(errors) => {
-            tracing::debug!(".idp parse errors: {} error(s)", errors.len());
-            Ok(IdpParseResult {
-                document: None,
-                errors,
-            })
-        }
+        Err(errors) => tracing::debug!(".idp parse errors: {} error(s)", errors.len()),
     }
+    parsed
 }
 
 /// The document `source` parses to - `None` while it has errors.
@@ -92,7 +61,7 @@ pub fn parse_document(source: &str) -> Option<Document> {
 
 /// The congregation `.idp` `source` parses to - `None` while it has errors.
 pub fn parse_congregation(source: &str) -> Option<Congregation> {
-    parse_idp(source).ok()?.document
+    parse_idp(source).ok()
 }
 
 /// Get declaration count from a document
@@ -183,16 +152,12 @@ protocol Service {
     #[test]
     fn test_parse_idp() {
         let source = "congregation test\nspecification_version = 1\n";
-        let result = parse_idp(source).unwrap();
-        assert!(!result.has_errors());
-        assert_eq!(result.document.unwrap().name.value, "test");
+        assert_eq!(parse_idp(source).unwrap().name.value, "test");
     }
 
     #[test]
     fn test_parse_idp_error() {
         let source = "congregation test\nspecification_version =\n";
-        let result = parse_idp(source).unwrap();
-        assert!(result.has_errors());
-        assert!(result.document.is_none());
+        assert!(!parse_idp(source).unwrap_err().is_empty());
     }
 }

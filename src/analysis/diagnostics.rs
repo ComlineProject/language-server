@@ -1512,21 +1512,12 @@ struct User {
         // `.ids`-specific type — confirms it's genuinely reusable for
         // `.idp`'s parse errors, not just incidentally compatible.
         let source = "congregation test\nspecification_version =\n";
-        let result = crate::parser::parse_idp(source).unwrap();
-        assert!(result.has_errors());
+        let errors = parser::parse_idp(source).unwrap_err();
 
-        let diagnostics = generate_diagnostics(source, &result.errors);
+        let diagnostics = generate_diagnostics(source, &errors);
         assert!(!diagnostics.is_empty());
         assert_eq!(diagnostics[0].severity, Some(DiagnosticSeverity::ERROR));
         assert_eq!(diagnostics[0].source, Some("comline".to_string()));
-    }
-
-    #[test]
-    fn a_well_formed_idp_file_has_no_parse_errors() {
-        let source = "congregation test\nspecification_version = 1\n";
-        let result = crate::parser::parse_idp(source).unwrap();
-        assert!(!result.has_errors());
-        assert!(generate_diagnostics(source, &result.errors).is_empty());
     }
 
     fn messages(source: &str) -> Vec<String> {
