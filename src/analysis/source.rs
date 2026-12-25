@@ -201,20 +201,13 @@ pub fn base_settings() -> comline_core::settings::SettingsDict {
 
 /// The package-level `settings` dict `config.idp`'s text declares - read
 /// with core's own interpreter, so the editor and `comline build` agree
-/// on what's forbidden. Empty when the manifest doesn't parse (mid-edit),
-/// declares no `settings` key, or fails to interpret for any reason -
-/// never panics, never blocks the editor.
+/// on what's forbidden. [`base_settings`] when the manifest doesn't parse
+/// (mid-edit) or core refuses it.
 ///
-/// Doesn't resolve a cross-package reference (`settings = dep::settings::
-/// Name`) - core's own interpreter has nothing to resolve it against with
-/// no override supplied, so this reads back an empty dict for that case
-/// instead of calling into core at all: core's freezing code *panics* on
-/// a `settings` value it can't make sense of with no override available
-/// (by design - see its own doc comment), so this has to recognize and
-/// skip a reference up front rather than let that panic happen. See
+/// Core refuses a cross-package reference too (`settings = dep::settings::
+/// Name`), with only this text to go by. See
 /// [`resolve_cross_package_settings`] for resolving one for real.
 pub fn declared_settings(manifest: &str) -> comline_core::settings::SettingsDict {
-    use comline_core::package::config::idl::grammar::{Key, Value};
     use comline_core::package::config::ir::context::ProjectContext;
     use comline_core::package::config::ir::frozen;
 
@@ -228,16 +221,6 @@ pub fn declared_settings(manifest: &str) -> comline_core::settings::SettingsDict
         return base_settings();
     };
     without_wire_entries(&mut congregation);
-
-    let is_cross_package_reference = congregation.assignments.iter().any(|a| {
-        let a = &a.value;
-        matches!(&a.key, Key::Identifier(id) if id.value == "settings")
-            && matches!(&a.value, Value::Namespaced(_))
-    });
-    if is_cross_package_reference {
-        return base_settings();
-    }
-
     let Ok(units) = interpret(&ProjectContext::with_config(congregation)) else {
         return base_settings();
     };
@@ -847,11 +830,9 @@ mod tests {
 
     #[test]
     fn declared_settings_skips_a_cross_package_reference() {
-        // A reference needs dependency resolution, which this cannot do,
-        // so it is recognised and skipped rather than interpreted. Core
-        // used to *panic* on reaching that path; as of core#88 it returns
-        // an error, but skipping it up front is still the right move - the
-        // resolved value is `resolve_cross_package_settings`'s job.
+        // A reference needs dependency resolution, which this cannot do:
+        // core refuses it (it used to *panic*, until core#88). The resolved
+        // value is `resolve_cross_package_settings`'s job.
         let manifest = "congregation app\nspecification_version = 1\n\
             settings = shared::settings::Strict\n";
         assert_eq!(declared_settings(manifest), base_settings());
