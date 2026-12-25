@@ -8,7 +8,7 @@
 //! core's [`Scope`], run here over the files the server has: [`Names`] builds
 //! the [`ProjectContext`] core reads (each file's declarations and text under
 //! its namespace, the dependencies the manifest declares) and asks it, so the
-//! editor refuses and resolves exactly the names `comline build` does.
+//! editor refuses and resolves exactly the names `comline package build` does.
 //!
 //! A [`ProjectContext`] holds `Rc`s, so it can't live in the [`Project`] a
 //! server keeps across `await`s; a [`Names`] is built for one request, and

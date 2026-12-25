@@ -6,7 +6,7 @@
 //!
 //! A path is resolved the way the build resolves it, relative prefixes
 //! through core's own `ImportResolver`, so what's offered is what
-//! `comline check` accepts. Each module and declaration offered carries its
+//! `comline package check` accepts. Each module and declaration offered carries its
 //! docs (`//!` and `///`), read through `analysis::modules`, the same view
 //! hover uses.
 

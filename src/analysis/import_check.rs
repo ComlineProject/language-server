@@ -7,7 +7,7 @@
 //!
 //! Where a name comes from a schema that can't be read (one of a dependency
 //! that isn't fetched, or that doesn't parse right now), there is no way to
-//! know what it is, so it gets the benefit of the doubt: `comline build` sees
+//! know what it is, so it gets the benefit of the doubt: `comline package build` sees
 //! everything and still catches a real mistake there; the editor shouldn't
 //! invent one.
 
@@ -39,7 +39,7 @@ pub struct ImportCheck {
     /// and what its quick fixes are made of (every file that declares the
     /// name).
     pub missing: Vec<MissingImport>,
-    /// Each `use` that doesn't resolve - `comline check` / `build` reject it.
+    /// Each `use` that doesn't resolve - `comline package check` / `build` reject it.
     pub unresolved: Vec<UnresolvedImport>,
     /// Each `use` of a declared dependency there are no files for, so it
     /// can't be checked here.
@@ -398,7 +398,7 @@ fn resolution(
 /// by a bare path: `use types::User`, where the package's own schemas are
 /// reached as `package::...`, `parent::...` or `self::...`. These are core's own
 /// errors (`import::bare-own-schema-path`, with the fix that writes
-/// `package::`), and so worded, and fixed, as `comline check` has it.
+/// `package::`), and so worded, and fixed, as `comline package check` has it.
 ///
 /// Without a `config.idp` in view too: a path that reaches a schema of the files
 /// at hand is the package's own whether or not the rest of it is known.
@@ -438,7 +438,7 @@ fn unknown_std_path(
 fn unverified_reason(name: &str, kind: &DependencyKind) -> String {
     match kind {
         DependencyKind::Git => {
-            format!("dependency `{name}` isn't fetched yet — run `comline check` to fetch it")
+            format!("dependency `{name}` isn't fetched yet — run `comline package check` to fetch it")
         }
         DependencyKind::Registry => {
             format!("dependency `{name}` comes from a registry, which isn't supported yet")
@@ -1029,7 +1029,7 @@ mod tests {
         assert_eq!(
             unverified,
             vec![
-                "dependency `net` isn't fetched yet — run `comline check` to fetch it".to_string()
+                "dependency `net` isn't fetched yet — run `comline package check` to fetch it".to_string()
             ]
         );
     }

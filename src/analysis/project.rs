@@ -87,7 +87,7 @@ pub struct Project<'a> {
     /// Each dependency's package-level settings, under its declared name: what
     /// its own schemas' default bounds come from.
     pub dependency_settings: BTreeMap<String, comline_core::settings::SettingsDict>,
-    /// Whether the view holds everything `comline build` judges `@unverified`
+    /// Whether the view holds everything `comline package build` judges `@unverified`
     /// by: see [`Project::wire_entries_for`]. When it doesn't, a claim that a
     /// protocol gives nothing up can't be made.
     pub wire_entries_complete: bool,
@@ -331,7 +331,7 @@ impl<'a> Project<'a> {
     }
 
     /// What `written`, a name `docs[doc]` uses, refers to, by the file's own
-    /// `scope` - the way `comline build` sees it (core#290):
+    /// `scope` - the way `comline package build` sees it (core#290):
     /// 1. a declaration in that same file;
     /// 2. what one of that file's own `use`s brings in: a name it imports (or
     ///    its `as` alias, so the target's real name comes back), or a

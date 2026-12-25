@@ -113,7 +113,7 @@ pub enum DependencyKind {
 }
 
 /// Every dependency `config.idp`'s text declares, by name - read with core's
-/// own parser, so the editor and `comline check` agree on what's declared.
+/// own parser, so the editor and `comline package check` agree on what's declared.
 /// Empty when the manifest doesn't parse (mid-edit) or declares none.
 pub fn declared_dependencies(manifest: &str) -> Vec<DeclaredDependency> {
     let Some(congregation) = parser::parse_congregation(manifest) else {
@@ -200,7 +200,7 @@ pub fn base_settings() -> comline_core::settings::SettingsDict {
 }
 
 /// The package-level `settings` dict `config.idp`'s text declares - read
-/// with core's own interpreter, so the editor and `comline build` agree
+/// with core's own interpreter, so the editor and `comline package build` agree
 /// on what's forbidden. [`base_settings`] when the manifest doesn't parse
 /// (mid-edit) or core refuses it.
 ///
@@ -283,7 +283,7 @@ pub fn manifest_error(manifest: &str, path: Option<&std::path::Path>) -> Option<
     interpret(&context).err()
 }
 
-/// What core makes of the manifest in `context`, as `comline build` does, or
+/// What core makes of the manifest in `context`, as `comline package build` does, or
 /// why it can't.
 fn interpret(
     context: &comline_core::package::config::ir::context::ProjectContext,
@@ -335,7 +335,7 @@ pub fn manifest_error_span(manifest: &str, message: &str) -> (usize, usize) {
 }
 
 /// What a manifest freezes to, for the wire and wire entries the guarantee check
-/// reads: core's own interpretation of `config.idp`, as `comline build` makes
+/// reads: core's own interpretation of `config.idp`, as `comline package build` makes
 /// it.
 pub struct FrozenConfig {
     /// The frozen units, or `None` when the manifest can't be interpreted (it

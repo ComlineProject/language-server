@@ -1,6 +1,6 @@
 //! A dependency's `@unverified` protocols, as `config.idp` sees them.
 //!
-//! `comline check` refuses a dependency whose `@unverified` protocols the
+//! `comline package check` refuses a dependency whose `@unverified` protocols the
 //! consumer hasn't accepted, for exactly the guarantees they give up. The
 //! editor says so on the dependency's entry, and offers a quick fix that
 //! writes the `accept_unverified` line `comline deps accept` would.
@@ -10,7 +10,7 @@
 //! with its own dependencies resolved from disk only: nothing is fetched,
 //! and nothing in a cache is changed. A dependency that doesn't compile that
 //! way (one of its own git dependencies isn't fetched yet, say) gets no
-//! diagnostic here, and `comline check` still has the final say.
+//! diagnostic here, and `comline package check` still has the final say.
 //!
 //! The fix is never marked preferred: accepting is a choice the consumer
 //! writes down, so it shouldn't be applied by a "fix all".
@@ -71,7 +71,7 @@ pub fn unverified_in(dir: &Path) -> Vec<Unverified> {
 }
 
 /// The protocols in `found` that `dependency` hasn't accepted for exactly
-/// what they give up - the ones `comline check` refuses. An entry written as
+/// what they give up - the ones `comline package check` refuses. An entry written as
 /// pins to chains is judged against the chains of a build, which the editor
 /// doesn't have: it says nothing of one.
 pub fn unaccepted(dependency: &DependencyConfig, found: Vec<Unverified>) -> Vec<Unverified> {
@@ -127,7 +127,7 @@ pub fn diagnostics(
                     byte_range_to_lsp_range(manifest, range.0, range.1),
                     DiagnosticSeverity::ERROR,
                     Some(UNACCEPTED),
-                    format!("{what} — `comline check` refuses it until it's accepted"),
+                    format!("{what} — `comline package check` refuses it until it's accepted"),
                 )
             }
         })

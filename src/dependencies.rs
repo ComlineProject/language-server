@@ -72,7 +72,7 @@ pub fn index(package_dir: &Path, manifest: &str) -> Vec<IndexedDependency> {
 }
 
 /// Diagnostics for `config.idp`'s dependency entries that won't resolve -
-/// the ones `comline check` would stop on, or that it has yet to fetch -
+/// the ones `comline package check` would stop on, or that it has yet to fetch -
 /// and for the ones whose `@unverified` protocols aren't accepted.
 pub fn manifest_diagnostics(package_dir: &Path, manifest: &str) -> Vec<Diagnostic> {
     let Some(congregation) = parser::parse_congregation(manifest) else {
@@ -116,11 +116,11 @@ fn problem(
     match (&dependency.source, dir) {
         (DependencySource::Registry { .. }, _) | (_, None) => Some((
             DiagnosticSeverity::WARNING,
-            "registry dependencies aren't supported yet — `comline check` rejects this entry".to_string(),
+            "registry dependencies aren't supported yet — `comline package check` rejects this entry".to_string(),
         )),
         (DependencySource::Git { .. }, Some(dir)) if !dir.exists() => Some((
             DiagnosticSeverity::WARNING,
-            "not fetched yet — run `comline check` to fetch it; until then its imports aren't checked".to_string(),
+            "not fetched yet — run `comline package check` to fetch it; until then its imports aren't checked".to_string(),
         )),
         (DependencySource::Path { path, .. }, Some(dir)) if !dir.exists() => {
             Some((DiagnosticSeverity::ERROR, format!("`{}` doesn't exist", path.display())))
@@ -148,7 +148,7 @@ fn declared(manifest: &str) -> Vec<DependencyConfig> {
 
 /// Each dependency's declared languages, under its declared name, read from
 /// its own manifest on disk. One that isn't on disk declares nothing yet,
-/// and only direct dependencies are read: `comline build` checks theirs too.
+/// and only direct dependencies are read: `comline package build` checks theirs too.
 pub fn dependency_languages(package_dir: &Path, manifest: &str) -> Vec<(String, DeclaredLanguage)> {
     declared(manifest)
         .into_iter()
@@ -339,11 +339,11 @@ mod tests {
                 ("gone".to_string(), "`../gone` doesn't exist".to_string()),
                 (
                     "hosted".to_string(),
-                    "registry dependencies aren't supported yet — `comline check` rejects this entry".to_string()
+                    "registry dependencies aren't supported yet — `comline package check` rejects this entry".to_string()
                 ),
                 (
                     "pending".to_string(),
-                    "not fetched yet — run `comline check` to fetch it; until then its imports aren't checked"
+                    "not fetched yet — run `comline package check` to fetch it; until then its imports aren't checked"
                         .to_string()
                 ),
             ]
@@ -388,7 +388,7 @@ mod tests {
         assert_eq!(
             found[0].message,
             "protocol `Billing` is unverified, giving up schema agreement and wire agreement: \
-             \"the 2009 gateway\" — `comline check` refuses it until it's accepted"
+             \"the 2009 gateway\" — `comline package check` refuses it until it's accepted"
         );
 
         let uri = Url::from_file_path(app.join("config.idp")).unwrap();

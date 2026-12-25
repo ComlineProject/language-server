@@ -452,7 +452,7 @@ impl LanguageServer for Backend {
                 self.workspace.refresh(&change.uri);
             }
             // A schema of some package's dependency (a sibling package, or a
-            // pin `comline check` just fetched into the deps cache).
+            // pin `comline package check` just fetched into the deps cache).
             if let Ok(path) = change.uri.to_file_path() {
                 reindex.extend(self.workspace.packages_depending_on(&path));
             }
@@ -1003,7 +1003,7 @@ impl Backend {
         // An entry of `connections` for a set no protocol is in.
         found.extend(connections::manifest_diagnostics(project, text));
 
-        // The declared languages themselves, as `comline build` proves them: a
+        // The declared languages themselves, as `comline package build` proves them: a
         // generator for each version, none below a dependency's, and past the
         // verified range a warning.
         found.extend(generation::declaration_diagnostics(
