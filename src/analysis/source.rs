@@ -269,27 +269,7 @@ pub fn manifest_error(manifest: &str, path: Option<&std::path::Path>) -> Option<
 fn interpret(
     context: &comline_core::package::config::ir::context::ProjectContext,
 ) -> Result<Vec<comline_core::package::config::ir::frozen::FrozenUnit>, String> {
-    use comline_core::package::config::idl::grammar::Value;
     use comline_core::package::config::ir::interpreter::interpret::interpret_context;
-
-    // The core pinned here panics on a registry with nothing in its braces,
-    // which is what an editor makes of a `{`. This is what newer ones say
-    // (core 9c798eb): with one of those, this check can go.
-    let empty_registry = context
-        .config
-        .assignments
-        .iter()
-        .filter(|a| a.value.key.text() == "publish_registries")
-        .filter_map(|a| match &a.value.value {
-            Value::Dictionary(registries) => Some(&registries.assignments),
-            _ => None,
-        })
-        .flatten()
-        .find(|r| matches!(&r.value.value, Value::Dictionary(d) if d.assignments.is_empty()));
-    if let Some(registry) = empty_registry {
-        let name = registry.value.key.text();
-        return Err(format!("publish registry '{name}' needs a 'uri'"));
-    }
 
     interpret_context(context, None).map_err(|e| e.to_string())
 }
