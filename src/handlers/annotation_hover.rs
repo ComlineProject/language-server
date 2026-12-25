@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn matches_the_current_at_settings_hover_content() {
-        // Same facts `create_annotation_hover` in hover.rs renders today
+        // Same facts `create_annotation_hover` in `hovers::ids` renders today
         // (core's AnnotationInfo for "settings") — restructured per the
         // requested adjustments: fenced signature, bolded labels, and
         // "not consumed anywhere yet" moved into a dedicated Notes

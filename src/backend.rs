@@ -255,10 +255,11 @@ impl Backend {
 /// Whether `uri` is a `.idp` (package/congregation config) document, as
 /// opposed to a `.ids` schema. `DocumentStore` carries no language id (just
 /// `{uri, version, text}`), so this is a plain extension check wherever it
-/// matters — every handler below except diagnostics is `.ids`-only (built
-/// against `comline_core::schema::idl::grammar::Document`) and must not run
-/// on `.idp` text, which the client's completion/hover providers already
-/// handle correctly on their own (see `comline-vscode`'s `idpSchema.ts`).
+/// matters — the schema handlers are built against
+/// `comline_core::schema::idl::grammar::Document` and must not run on `.idp`
+/// text. What the server hovers and completes there comes from
+/// `handlers::hovers::idp` and `handlers::connections`; the rest is the
+/// client's own (see `comline-vscode`'s `idpSchema.ts`).
 fn is_idp(uri: &Url) -> bool {
     uri.path().ends_with(".idp")
 }
