@@ -17,7 +17,7 @@ use lsp_types::Url;
 use crate::analysis::imports;
 use crate::analysis::names;
 use crate::analysis::project::{Project, ProjectDoc};
-use crate::util::{follows_as, in_comment_or_string, path_at};
+use crate::util::{follows_keyword, in_comment_or_string, path_at};
 
 /// What a path segment names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,7 +262,8 @@ pub fn path_module_at(
     let at = path_at(source, offset)?;
     let keyword = statement_keyword(source, offset);
     // A lone word is a path only in a `use` line (`use types`).
-    if !(at.continues || at.segments.len() > 1 || keyword.is_some()) || follows_as(&source[..at.range.0])
+    if !(at.continues || at.segments.len() > 1 || keyword.is_some())
+        || follows_keyword(&source[..at.range.0], "as")
     {
         return None;
     }
