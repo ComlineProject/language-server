@@ -936,6 +936,19 @@ fn imported_types_are_offered_and_the_rest_add_their_use() {
     );
 }
 #[test]
+fn a_use_list_over_several_lines_brings_in_its_names() {
+    // Only the line of the `use` was read, so `Message` was offered with a
+    // second `use` for it.
+    let items = imported_items(
+        "use package::types::{\n    // what is sent\n    Message\n}\n\nstruct S {\n    m: ",
+    );
+    assert_eq!(
+        items[0],
+        ("Message".to_string(), "from `types.ids`".to_string(), None)
+    );
+    assert!(items[1].2.is_some(), "`Kind` isn't in the list: {items:?}");
+}
+#[test]
 fn an_alias_is_offered_under_its_alias_only() {
     let items = imported_items("use package::types::Message as Msg\n\nstruct S {\n    m: ");
     let labels: Vec<_> = items
