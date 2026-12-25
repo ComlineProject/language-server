@@ -61,13 +61,16 @@ const UNVERIFIED_CLAIMS_NOT_GIVEN_UP: [&str; 2] =
 pub const MESSAGE_NOT_INTERPOLATED: &str = "validation::message-not-interpolated";
 
 /// Diagnostics core spans over a whole declaration, which the editor shows
-/// at its name instead: a duplicate, and what's said about a validator as a
-/// whole (its targets, its asserts' references, an empty `validate`).
+/// at its name instead: a duplicate, an annotation written twice or in both its
+/// forms, and what's said about a validator as a whole (its targets, its
+/// asserts' references, an empty `validate`).
 fn narrows_to_name(code: &str) -> bool {
     matches!(
         code,
         DUPLICATE_DECLARATION
             | DUPLICATE_BLOCK
+            | "annotations::both-forms"
+            | "annotations::written-twice"
             | "validation::validator-checks-nothing"
             | "validation::validator-missing-target"
             | "validation::validator-accessor-unsupported"
@@ -285,8 +288,9 @@ impl validation::ImportLookup for EditorImports<'_, '_> {
 /// `units` are what validation reads. `written` is what the schema's author
 /// wrote, for settings enforcement: the package's own wire choices are its
 /// choices, not the schema's, so the envelope it freezes in is not in it
-/// (core keeps the same two). `bounds` are the build's "no value without a
-/// maximum" errors (`bounds::check_bounded`), which are not validation's.
+/// (core keeps the same two). `beside` is what a build checks beside
+/// validation: how the schema is written ([`Names::form_errors`]) and its "no
+/// value without a maximum" (`bounds::check_bounded`).
 /// `package_settings` are the package-level settings (empty when there's no
 /// manifest in view), and `uri` is this document's own, for the same-file
 /// `related_information` of a two-site error (see the `secondary`-span
@@ -297,7 +301,7 @@ fn validation_diagnostics(
     document: &Document,
     units: &[FrozenUnit],
     written: &[FrozenUnit],
-    bounds: Vec<comline_core::diagnostics::Diagnostic>,
+    beside: Vec<comline_core::diagnostics::Diagnostic>,
     package_settings: &SettingsDict,
     uri: &Url,
     imports: &dyn validation::ImportLookup,
@@ -337,7 +341,7 @@ fn validation_diagnostics(
         }
         Err(errors) => errors,
     };
-    errors.extend(bounds);
+    errors.extend(beside);
     errors.extend(
         check_settings_enforcement(written, package_settings, &SettingsSpans::default())
             .err()
@@ -490,12 +494,14 @@ pub fn project_diagnostics_with<'a>(
         stand_ins: check.stand_ins,
     };
     let judged = judged_units(project, names, doc, &units);
+    let mut beside = names.form_errors(doc);
+    beside.extend(judged.bounds);
     let mut diagnostics = validation_diagnostics(
         here.source,
         &here.document,
         &judged.units,
         &judged.written,
-        judged.bounds,
+        beside,
         &project.settings,
         here.uri,
         &imports,
@@ -1457,6 +1463,56 @@ struct User {
             assert!(found.message.contains(" — "), "no context/help: {found:?}");
             // Spanned at the function, not the whole file.
             assert!(found.range.end.line > 0 || found.range.end.character > 0, "{found:?}");
+        }
+    }
+
+    /// What a build refuses before it validates a schema, each once: a name
+    /// that isn't in scope is said of the name, not of what it is in as well,
+    /// and a duplicate with both its places.
+    #[test]
+    fn how_a_schema_is_written_is_checked_as_a_build_does() {
+        for (source, code) in [
+            (
+                "struct S {\n    x: char[max 0]\n}\n",
+                "bounds::size-not-positive",
+            ),
+            ("struct S {\n    x: u8[0]\n}\n", "bounds::size-not-positive"),
+            (
+                "struct S {\n    x: char[max 99999999999]\n}\n",
+                "bounds::size-too-large",
+            ),
+            (
+                "const N: s32 = 4\n\nstruct S {\n    x: char[max N]\n}\n",
+                "bounds::size-not-a-constant",
+            ),
+            (
+                "type T = char[max 9]\n\nstruct S {\n    x: T[max 4]\n}\n",
+                "bounds::alias-suffix",
+            ),
+            ("type A = B\ntype B = A\n", "alias::cycle"),
+            (
+                "@deprecated\n@deprecated = \"why\"\nstruct S {\n    x: u32\n}\n",
+                "annotations::written-twice",
+            ),
+            (
+                "@max_depth = 3(n = 4)\nstruct S {\n    x: u32\n}\n",
+                "annotations::both-forms",
+            ),
+            (
+                "struct S {\n    x: char[max Nope]\n}\n",
+                "reference::not-in-scope",
+            ),
+            ("type A = Nope\n", "reference::not-in-scope"),
+            (
+                "type A = u32\ntype A = u64\n",
+                "validation::duplicate-declaration",
+            ),
+        ] {
+            let mut errors = diagnostics_in(source);
+            errors.retain(|d| d.severity == Some(DiagnosticSeverity::ERROR));
+            let codes: Vec<_> = errors.iter().map(|d| d.code.clone()).collect();
+            let expected = NumberOrString::String(code.to_string());
+            assert_eq!(codes, vec![Some(expected)], "{source}{errors:?}");
         }
     }
 

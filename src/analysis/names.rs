@@ -23,9 +23,14 @@ use std::collections::BTreeSet;
 use comline_core::diagnostics::Diagnostic as CoreDiagnostic;
 use comline_core::package::config::idl::grammar as config_grammar;
 use comline_core::package::config::ir::context::ProjectContext;
+use comline_core::schema::ir::compiler::alias_resolution::check_aliases;
+use comline_core::schema::ir::compiler::annotation_forms::check_annotation_forms;
+use comline_core::schema::ir::compiler::bounds::check_bounds;
 use comline_core::schema::ir::compiler::import_resolver::{check_imports, ProjectImports};
 use comline_core::schema::ir::compiler::interpreter::incremental::IncrementalInterpreter;
-use comline_core::schema::ir::compiler::references::{check_references, Scope, NOT_IN_SCOPE};
+use comline_core::schema::ir::compiler::references::{
+    check_references, names_written, Role, Scope, NOT_IN_SCOPE,
+};
 use comline_core::schema::ir::context::SchemaContext;
 use comline_core::schema::ir::frozen::unit::FrozenUnit;
 use comline_core::schema::ir::frozen::unit_items::Error;
@@ -178,6 +183,45 @@ impl<'p, 'a> Names<'p, 'a> {
                 error.code != NOT_IN_SCOPE || written.is_none_or(|name| name.contains("::"))
             });
         }
+        errors
+    }
+
+    /// What a build refuses in `docs[doc]` as it is written, before it freezes
+    /// it: an alias that leads back to itself, an annotation written twice or
+    /// in both its forms, a size no type can have.
+    ///
+    /// Without what is said better elsewhere: of a name that isn't in scope, by
+    /// [`Names::reference_errors`], and of a name declared twice, by validation.
+    pub fn form_errors(&self, doc: usize) -> Vec<CoreDiagnostic> {
+        let here = &self.project.docs[doc];
+        // A dependency's schemas are its own build's to check.
+        if here.dependency.is_some() {
+            return vec![];
+        }
+        let declarations = &here.document.0;
+        let context = Some((&here.namespace[..], &self.context));
+        let mut errors: Vec<CoreDiagnostic> = [
+            check_aliases(declarations, context),
+            check_annotation_forms(declarations),
+            check_bounds(declarations, context),
+        ]
+        .into_iter()
+        .filter_map(Result::err)
+        .flatten()
+        .collect();
+
+        let scope = self.scope(doc);
+        let unknown_size = |(start, end): (usize, usize)| {
+            names_written(declarations).iter().any(|written| {
+                let within = start <= written.within.0 && written.within.1 <= end;
+                within && written.role == Role::Constant && !scope.exists(&written.name)
+            })
+        };
+        errors.retain(|error| match error.code.id {
+            "alias::duplicate-definition" | "alias::unknown-target" => false,
+            "bounds::size-not-a-constant" => !error.span.is_some_and(unknown_size),
+            _ => true,
+        });
         errors
     }
 
