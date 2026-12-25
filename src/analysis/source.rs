@@ -205,8 +205,8 @@ pub fn base_settings() -> comline_core::settings::SettingsDict {
 /// (mid-edit) or core refuses it.
 ///
 /// Core refuses a cross-package reference too (`settings = dep::settings::
-/// Name`), with only this text to go by. See
-/// [`resolve_cross_package_settings`] for resolving one for real.
+/// Name`), with only this text to go by. See [`manifest_settings`] for
+/// resolving one for real.
 pub fn declared_settings(manifest: &str) -> comline_core::settings::SettingsDict {
     use comline_core::package::config::ir::context::ProjectContext;
     use comline_core::package::config::ir::frozen;
@@ -225,6 +225,25 @@ pub fn declared_settings(manifest: &str) -> comline_core::settings::SettingsDict
         return base_settings();
     };
     frozen::settings(&units).cloned().unwrap_or_default()
+}
+
+/// The `settings` that `manifest` declares: its own dict, or the dependency's
+/// block it names, found among `files`. `Err` says why that block isn't found.
+pub fn manifest_settings<S: ProjectSource>(
+    manifest: &str,
+    files: &[S],
+) -> Result<comline_core::settings::SettingsDict, String> {
+    resolve_cross_package_settings(manifest, files)
+        .unwrap_or_else(|| Ok(declared_settings(manifest)))
+}
+
+/// The settings every schema of the package in `files` starts from:
+/// [`manifest_settings`], or Comline's own without a manifest or while the
+/// block it names isn't found.
+pub fn package_settings<S: ProjectSource>(files: &[S]) -> comline_core::settings::SettingsDict {
+    own_manifest(files)
+        .and_then(|manifest| manifest_settings(manifest.text(), files).ok())
+        .unwrap_or_else(base_settings)
 }
 
 /// Why this manifest could not be interpreted, if it could not be.
@@ -681,7 +700,7 @@ pub fn declared_wire_units(
 /// already handles every other shape. `Some(Err(_))`: it IS a reference,
 /// but resolution failed - a caller turns this into a diagnostic, not a
 /// panic; never blocks the editor on malformed/mid-edit text.
-pub fn resolve_cross_package_settings<S: ProjectSource>(
+fn resolve_cross_package_settings<S: ProjectSource>(
     manifest: &str,
     other_files: &[S],
 ) -> Option<Result<comline_core::settings::SettingsDict, String>> {
@@ -705,8 +724,10 @@ pub fn resolve_cross_package_settings<S: ProjectSource>(
         )));
     };
 
+    // Over Comline's own, like the dict a manifest writes itself.
     Some(
         resolve_named_settings_block(manifest, dep_name, block_name, other_files)
+            .map(|block| comline_core::settings::merge::merge(&base_settings(), &block))
             .map_err(|e| format!("settings = {}: {e}", ns.value)),
     )
 }
@@ -974,6 +995,29 @@ mod tests {
             .expect("a reference should resolve to Some")
             .expect("resolution should succeed");
         assert_eq!(result.get("max_depth"), Some(&SettingsValue::Integer(4)));
+    }
+
+    #[test]
+    fn a_dependencys_block_goes_over_comlines_own_settings() {
+        use comline_core::settings::value::SettingsValue;
+
+        let envelope = |entry: &str| {
+            let block = format!("settings Strict {{\n    {entry}\n}}\n");
+            manifest_settings(
+                &consumer_manifest(),
+                &[dep_file(&["shared", "policy"], &block)],
+            )
+            .expect("the block is there")
+            .get_path("annotations.envelope.allowed")
+            .cloned()
+        };
+        assert_eq!(envelope("max_depth = 4"), Some(SettingsValue::Bool(false)));
+        assert_eq!(
+            envelope("annotations.envelope.allowed = true"),
+            Some(SettingsValue::Bool(true))
+        );
+        // The way out of them that a package's own dict has too.
+        assert_eq!(envelope("mode = replace"), None);
     }
 
     #[test]

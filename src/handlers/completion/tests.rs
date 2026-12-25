@@ -468,6 +468,40 @@ fn envelope_is_unmarked_once_the_schema_allows_it() {
     assert_eq!(envelope.tags, None, "got: {:?}", envelope.detail);
 }
 #[test]
+fn settings_taken_from_a_dependency_decide_which_annotations_are_marked() {
+    use crate::analysis::source::SourceFile;
+    let url = |path: &str| Url::parse(&format!("file:///{path}")).unwrap();
+    let files = [
+        SourceFile::local(
+            url("pkg/config.idp"),
+            "congregation app\nspecification_version = 1\n\
+             settings = shared::settings::House\n\
+             dependencies = {\n    shared = {\n        path = \"../shared\"\n    }\n}\n"
+                .to_string(),
+        ),
+        SourceFile::of_dependency(
+            url("shared/src/house.ids"),
+            "settings House {\n    annotations.envelope.allowed = true\n    \
+             annotations.idempotent.allowed = false\n}\n"
+                .to_string(),
+            "shared",
+            vec!["shared".to_string(), "house".to_string()],
+        ),
+    ];
+    let marked = |source: &str, line, column, label: &str| {
+        let at = Position::new(line, column);
+        let items = get_completions_with_project(source, &url("pkg/src/a.ids"), at, &files);
+        let item = items.iter().find(|c| c.label == label).expect(label);
+        item.tags.is_some()
+    };
+    let protocol = "@\nprotocol Thing {\n}\n";
+    assert!(!marked(protocol, 0, 1, "envelope"));
+    let function = "protocol Thing {\n    @\n    function f();\n}\n";
+    assert!(marked(function, 1, 5, "idempotent"));
+    // Not in the block, so as Comline's own settings have it.
+    assert!(marked(protocol, 0, 1, "unverified"));
+}
+#[test]
 fn an_ordinary_annotation_is_not_marked() {
     let source = "protocol Thing {\n    @\n    function f();\n}\n";
     let completions = completions_at(source, 1, 5);

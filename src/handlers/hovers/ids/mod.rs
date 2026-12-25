@@ -669,15 +669,7 @@ fn create_settings_entry_hover<S: ProjectSource>(
         ));
     }
 
-    let package_settings = source::own_manifest(other_files)
-        .map(
-            |f| match source::resolve_cross_package_settings(f.text(), other_files) {
-                Some(Ok(dict)) => dict,
-                Some(Err(_)) => source::base_settings(),
-                None => source::declared_settings(f.text()),
-            },
-        )
-        .unwrap_or_else(source::base_settings);
+    let package_settings = source::package_settings(other_files);
     let schema_units = IncrementalInterpreter::from_declarations(document.0.clone());
     let schema = schema_settings(&schema_units);
     let schema_effective = effective_schema_settings(&package_settings, &schema);
