@@ -960,11 +960,7 @@ impl Backend {
     /// `project`.
     fn manifest_diagnostics(&self, document: &Document, project: &Project) -> Vec<Diagnostic> {
         let text = &document.text;
-        let errors = match parser::parse_idp(text) {
-            Ok(parsed) => parsed.errors,
-            Err(_) => return vec![],
-        };
-        if !errors.is_empty() {
+        if let Err(errors) = parser::parse_idp(text) {
             return diagnostics::generate_diagnostics(text, &errors);
         }
 
@@ -1002,8 +998,8 @@ impl Backend {
 
         // A cross-package `settings = dep::settings::Name` that didn't resolve
         // (undeclared dependency, missing block, ambiguous block, malformed
-        // shape) - `project_diagnostics` never says this itself, since it only
-        // runs per `.ids` document, not on the manifest.
+        // shape) - `project_diagnostics_with` never says this itself, since it
+        // only runs per `.ids` document, not on the manifest.
         if let Some(message) = &project.settings_error {
             found.push(dependencies::diagnostic(
                 text,

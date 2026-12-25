@@ -1,17 +1,11 @@
 //! Package configuration hover handler - provides type information on hover
-// Hover for `.idp` `settings = { ... }` blocks — the one `.idp` construct
-// that gets real, server-side, position-based hover. Everything else in
-// `.idp` keeps using the client-side text-heuristic (`idpSchema.ts`) —
-// see `backend.rs::hover`'s narrowed `is_idp` guard, which only forwards
-// here for cursor positions actually inside a `settings` assignment and
-// returns `None` (deferring to the client) otherwise.
+// Hover for `.idp` `settings = { ... }` blocks and the languages declared in
+// `code_generation`. Everywhere else in `.idp` this is `None`, and hover is
+// `handlers::connections`' or the client-side text-heuristic's (`idpSchema.ts`).
 //
-// Strictly pre-freeze: this never calls `interpret_context`/`freezing` —
-// `comline-core`'s `.idp` interpreter `panic!`s on malformed input, which
-// would crash the server on a bad keystroke (see `parser.rs`'s doc
-// comment on `IdpParseResult`). Position resolution works entirely
-// against the raw parsed `Congregation`, the same way `.ids`'s hover.rs
-// works against the raw `Document`, never touching `FrozenUnit`/IR.
+// Position resolution works entirely against the raw parsed `Congregation`,
+// the same way `.ids`'s hover works against the raw `Document`, never
+// touching `FrozenUnit`/IR: a manifest a build refuses still has its hovers.
 
 use crate::handlers::{code, hover, recognized_keys};
 use crate::parser;

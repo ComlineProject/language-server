@@ -344,6 +344,24 @@ fn connections_complete_and_hover_with_the_sets_of_the_package() {
     assert!(hover.to_string().contains("**members:** `P`"), "{hover}");
 }
 
+#[test]
+fn a_file_that_does_not_parse_shows_only_where() {
+    // Nothing else is said about it: not that `B` is declared nowhere, nor that
+    // the manifest has no edition.
+    let mut client = Client::open(
+        "malformed",
+        &[
+            (
+                "app/config.idp",
+                "congregation app\nspecification_version =\n",
+            ),
+            ("app/src/a.ids", "struct A {\n    b B\n}\n"),
+        ],
+    );
+    client.expect_diagnostics("app/config.idp", &["missing required token"]);
+    client.expect_diagnostics("app/src/a.ids", &["unexpected token `B`"]);
+}
+
 // ---- When files are read and checked again
 
 #[test]
