@@ -209,13 +209,13 @@ pub fn path_key(uri: &Url) -> Option<String> {
     uri.to_file_path().ok().map(|p| normalize(&p))
 }
 
-/// `path`, comparable: Windows doesn't tell case apart.
+/// `path`, comparable: Windows tells apart neither case nor `/` and `\`.
 pub fn normalize(path: &Path) -> String {
-    let text = path.to_string_lossy().into_owned();
+    let text = path.to_string_lossy();
     if cfg!(windows) {
-        text.to_lowercase()
+        text.replace('/', "\\").to_lowercase()
     } else {
-        text
+        text.into_owned()
     }
 }
 
