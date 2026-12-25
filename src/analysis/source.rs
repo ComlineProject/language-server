@@ -294,6 +294,19 @@ fn interpret(
     interpret_context(context, None).map_err(|e| e.to_string())
 }
 
+/// Where `manifest` names its entry `key`, to show what is wrong with the entry
+/// at: the start of the file where there is none.
+pub fn key_span(manifest: &str, key: &str) -> (usize, usize) {
+    parser::parse_congregation(manifest)
+        .and_then(|congregation| {
+            let mut entries = congregation.assignments.iter();
+            entries
+                .find(|a| a.value.key.text() == key)
+                .map(|a| a.span.0)
+        })
+        .map_or((0, 0), |start| (start, start + key.len()))
+}
+
 /// Where in `manifest` a [`manifest_error`] belongs: the entry it's about
 /// when that's `wire.handshake` (its name or parameters), else the start of
 /// the file.

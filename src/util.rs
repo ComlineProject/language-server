@@ -103,14 +103,6 @@ pub fn matching_brace(code: &str, open: usize) -> Option<usize> {
     None
 }
 
-/// The first `keyword` in `text`, as a byte range - the start of the file
-/// where there is none.
-pub fn keyword_span(text: &str, keyword: &str) -> (usize, usize) {
-    text.find(keyword)
-        .map(|i| (i, i + keyword.len()))
-        .unwrap_or((0, 0))
-}
-
 /// `span` of `source`, both ends clamped to its length: where it starts, and
 /// its text.
 pub fn clamped(source: &str, span: (usize, usize)) -> (usize, &str) {
