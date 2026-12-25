@@ -88,14 +88,12 @@ impl WorkspaceIndex {
         }
     }
 
-    /// Every indexed file in the same package as `uri` (the same `src/`
-    /// root), except `uri` itself.
-    pub fn package_files(&self, uri: &Url) -> Vec<(Url, String)> {
-        let root = package_root(uri);
-        let own = path_key(uri);
+    /// Every indexed file of the package whose `src/` is `src_root`.
+    pub fn package_files(&self, src_root: &Path) -> Vec<(Url, String)> {
+        let root = Some(normalize(src_root));
         self.files
             .iter()
-            .filter(|e| package_root(e.key()) == root && path_key(e.key()) != own)
+            .filter(|e| package_root(e.key()) == root)
             .map(|e| (e.key().clone(), e.value().clone()))
             .collect()
     }
@@ -136,19 +134,13 @@ impl WorkspaceIndex {
         );
     }
 
-    /// The dependencies of `uri`'s package, indexing them first if no one
-    /// has yet (a file outside the scanned workspace folders).
-    pub fn dependencies_of(&self, uri: &Url) -> Vec<IndexedDependency> {
-        let Some(src_root) = uri
-            .to_file_path()
-            .ok()
-            .and_then(|p| layout::schemas_root_for(&p).map(Path::to_path_buf))
-        else {
-            return vec![];
-        };
-        let key = normalize(&src_root);
+    /// The dependencies of the package whose `src/` is `src_root`, indexing
+    /// them first if no one has yet (a package outside the scanned workspace
+    /// folders).
+    pub fn dependencies_of(&self, src_root: &Path) -> Vec<IndexedDependency> {
+        let key = normalize(src_root);
         if !self.dependencies.contains_key(&key) {
-            self.index_dependencies(&src_root, None);
+            self.index_dependencies(src_root, None);
         }
         self.dependencies
             .get(&key)
@@ -187,11 +179,28 @@ impl WorkspaceIndex {
     }
 }
 
-/// The package a file belongs to: its `src/` directory, `None` for a file
-/// outside any (a loose or unsaved file).
-pub fn package_root(uri: &Url) -> Option<String> {
+/// The package a file belongs to, as its `src/` directory: the one beside a
+/// `config.idp`, or above any other file. `None` for a file outside any (a
+/// loose or unsaved file).
+pub fn package_src(uri: &Url) -> Option<PathBuf> {
+    manifest_package_src(uri).or_else(|| {
+        let path = uri.to_file_path().ok()?;
+        layout::schemas_root_for(&path).map(Path::to_path_buf)
+    })
+}
+
+/// For a package manifest (`config.idp`), its package's `src/` directory.
+pub fn manifest_package_src(uri: &Url) -> Option<PathBuf> {
     let path = uri.to_file_path().ok()?;
-    layout::schemas_root_for(&path).map(normalize)
+    if path.file_name()? != dependencies::MANIFEST {
+        return None;
+    }
+    Some(path.parent()?.join(layout::SCHEMAS_DIR))
+}
+
+/// [`package_src`], comparable: the same for every file of a package.
+pub fn package_root(uri: &Url) -> Option<String> {
+    package_src(uri).map(|src_root| normalize(&src_root))
 }
 
 /// A comparable key for the file a URI names, independent of how it's
@@ -200,7 +209,8 @@ pub fn path_key(uri: &Url) -> Option<String> {
     uri.to_file_path().ok().map(|p| normalize(&p))
 }
 
-fn normalize(path: &Path) -> String {
+/// `path`, comparable: Windows doesn't tell case apart.
+pub fn normalize(path: &Path) -> String {
     let text = path.to_string_lossy().into_owned();
     if cfg!(windows) {
         text.to_lowercase()
@@ -287,10 +297,24 @@ mod tests {
             names(index.all_files())
         );
 
-        let a_types = Url::from_file_path(root.join("a/src/types.ids")).unwrap();
-        assert_eq!(names(index.package_files(&a_types)), vec!["chat/admin.ids"]);
+        assert_eq!(
+            names(index.package_files(&root.join("a/src"))),
+            vec!["chat/admin.ids", "types.ids"]
+        );
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_manifest_and_its_schemas_are_one_package() {
+        let home = std::env::temp_dir();
+        let root = |path: &str| package_root(&Url::from_file_path(home.join(path)).unwrap());
+
+        // Kept under another folder named `src`.
+        let app = root("src/app/src/chat/admin.ids");
+        assert!(app.is_some());
+        assert_eq!(root("src/app/config.idp"), app);
+        assert_eq!(root("app/loose.ids"), None);
     }
 
     #[test]
