@@ -82,10 +82,7 @@ pub(super) fn completions<S: ProjectSource>(
             if !relative && !use_path::leaves_the_package(&project, first) {
                 return vec![];
             }
-            match modules::resolve_path(&path.segments, false, uri) {
-                Some(base) => (base, relative),
-                None => return vec![], // `parent::` above the top
-            }
+            (modules::resolve_path(&path.segments, uri), relative)
         }
     };
 
@@ -147,7 +144,7 @@ pub(super) fn roots<S: ProjectSource>(
 ) -> Vec<CompletionItem> {
     let project = Project::new(other_files.iter());
     let range = byte_range_to_lsp_range(source, word_start(source, offset), offset);
-    use_path::path_starts(&project, false, range)
+    use_path::path_starts(&project, range)
         .into_iter()
         .map(|mut item| {
             item.sort_text = Some(format!("~0{}", item.label));

@@ -378,9 +378,8 @@ impl<'a> Project<'a> {
                     let symbol = self.docs[index].symbols.index_in(&name, namespace)?;
                     Some(Target { doc: index, symbol })
                 }
-                // A `use` core can't read into a schema (the legacy `import`,
-                // one that doesn't resolve): by the older rule, where it stood
-                // for its own name.
+                // A `use` that doesn't resolve to a schema: by the older rule,
+                // where it stood for its own name.
                 None if !written.contains("::") => self.resolve_wide(doc, written, namespace),
                 None => None,
             },
@@ -390,7 +389,7 @@ impl<'a> Project<'a> {
 
     /// What `name`, written in `docs[doc]`, refers to by the older, wider rule:
     /// a declaration in that same file, or a sibling that one of that file's
-    /// own `use`/`import`s brings `name` into scope from
+    /// own `use`s brings `name` into scope from
     /// (`imports::resolve_symbol`), where a whole-namespace `use` brings in
     /// every name the schema has. Still how a validator, a constant or an error
     /// a `use` brings in is read, as core reads them.

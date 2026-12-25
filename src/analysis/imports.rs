@@ -53,22 +53,21 @@ pub fn namespace_of(uri: &Url) -> Vec<String> {
     vec![stem]
 }
 
-/// One resolved `use` (or legacy `import`) declaration: the namespace it
-/// points at, its `as` alias if any, and the declaration's byte span in its
-/// own file (so rename can edit the symbol name written in the `use` line).
+/// One resolved `use` declaration: the namespace it points at, its `as` alias
+/// if any, and the declaration's byte span in its own file (so rename can edit
+/// the symbol name written in the `use` line).
 pub struct ResolvedUse {
     pub resolved: ResolvedImport,
     pub alias: Option<String>,
     pub span: (usize, usize),
 }
 
-/// Every `use`/`import` in `document`, resolved against
-/// `current_namespace`. `package_namespace: vec![]` and
-/// `dependencies: HashMap::new()` are correct here, not a shortcut: the
-/// package's own schemas go by their path under `src/`, without its name, and a
-/// dependency's by that path under the name `config.idp` declares it by. Those
-/// are the namespaces the project's files have, so a `use` of either matches
-/// one in [`resolve_symbol`].
+/// Every `use` in `document`, resolved against `current_namespace`.
+/// `package_namespace: vec![]` and `dependencies: HashMap::new()` are correct
+/// here, not a shortcut: the package's own schemas go by their path under
+/// `src/`, without its name, and a dependency's by that path under the name
+/// `config.idp` declares it by. Those are the namespaces the project's files
+/// have, so a `use` of either matches one in [`resolve_symbol`].
 ///
 /// Side effect: `use package::types::User` and `use types::User` become
 /// indistinguishable here. The second is an error, which is `import_check`'s to
@@ -88,11 +87,11 @@ pub fn resolved_imports(document: &Document, current_namespace: &[String]) -> Ve
         .collect()
 }
 
-/// Resolve `name` against `imports` (the active file's own `use`/`import`
-/// declarations) to the one sibling whose namespace a `use` actually
-/// brings `name` into scope from. `None` means no `use` here resolves
-/// `name` - not necessarily that `name` doesn't exist anywhere (the caller
-/// decides what, if anything, to fall back to).
+/// Resolve `name` against `imports` (the active file's own `use` declarations)
+/// to the one sibling whose namespace a `use` actually brings `name` into
+/// scope from. `None` means no `use` here resolves `name` - not necessarily
+/// that `name` doesn't exist anywhere (the caller decides what, if anything,
+/// to fall back to).
 ///
 /// Longest-prefix match against each `use`'s resolved namespace, mirroring
 /// core's own `find_schema_by_import_namespace_parts`: for `use
@@ -164,9 +163,9 @@ pub struct ResolvedSymbol<'a> {
     pub real_name: String,
 }
 
-/// Every `use`/`import` statement in `code` (a file's [`code_only`]), as a byte
-/// range: its line, or as far as the `}` of a list over several. Read off the
-/// text, so they're there mid-edit too, when the file doesn't parse.
+/// Every `use` statement in `code` (a file's [`code_only`]), as a byte range:
+/// its line, or as far as the `}` of a list over several. Read off the text,
+/// so they're there mid-edit too, when the file doesn't parse.
 pub fn use_statements(code: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
     let line_breaks = code.match_indices('\n').map(|(i, _)| i + 1);
     std::iter::once(0)
@@ -182,7 +181,7 @@ pub fn use_statements(code: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
 }
 
 /// The edit adding `use <path>` to `source`: on the line after the last
-/// `use`/`import`, or at the very top (plus a blank line) when there's none.
+/// `use`, or at the very top (plus a blank line) when there's none.
 pub fn add_use_edit(source: &str, path: &str) -> TextEdit {
     let code = code_only(source);
     let (offset, new_text) = match use_statements(&code).last() {

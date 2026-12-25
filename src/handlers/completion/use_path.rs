@@ -39,8 +39,6 @@ pub(super) enum UseContext {
 /// What's written of a `use` path before the cursor.
 #[derive(Debug, PartialEq)]
 pub(super) struct UsePrefix {
-    /// The legacy `import`, which takes only a plain path.
-    pub legacy: bool,
     /// The segments before the one being typed, as written.
     pub segments: Vec<String>,
     /// Inside `{ ... }`: the items listed so far.
@@ -50,27 +48,26 @@ pub(super) struct UsePrefix {
 }
 
 /// The `use` statement the cursor at `offset` is in, read from the raw text
-/// (a file being edited rarely parses). `None` outside any `use` or `import`.
+/// (a file being edited rarely parses). `None` outside any `use`.
 pub(super) fn context_at(source: &str, offset: usize) -> Option<UseContext> {
-    let (statement, legacy) = statement_before(&code_only(source), offset)?;
-    Some(parse_statement(&statement, legacy, offset))
+    let statement = statement_before(&code_only(source), offset)?;
+    Some(parse_statement(&statement, offset))
 }
 
-/// The `use` statement's text up to `offset`, from its keyword; and whether
-/// it's the legacy `import`. A statement is the cursor's own line, or a
-/// `{ ... }` list still open over several lines. `code` has no comments.
-fn statement_before(code: &str, offset: usize) -> Option<(String, bool)> {
+/// The `use` statement's text up to `offset`, from its keyword. A statement is
+/// the cursor's own line, or a `{ ... }` list still open over several lines.
+/// `code` has no comments.
+fn statement_before(code: &str, offset: usize) -> Option<String> {
     let mut start = code[..offset].rfind('\n').map_or(0, |i| i + 1);
     // The cursor's line first, then each line above it.
     let mut lines = vec![&code[start..offset]];
 
     for _ in 0..MAX_LIST_LINES {
         let line = lines[lines.len() - 1].trim_start();
-        if let Some(legacy) = keyword(line) {
+        if modules::starts_with_use(line) {
             let statement = lines.iter().rev().copied().collect::<Vec<_>>().join("\n");
             let open_list = statement.contains('{') && !statement.contains('}');
-            return (lines.len() == 1 || open_list)
-                .then(|| (statement.trim_start().to_string(), legacy));
+            return (lines.len() == 1 || open_list).then(|| statement.trim_start().to_string());
         }
         if start == 0 || !is_list_line(line) {
             return None;
@@ -82,9 +79,8 @@ fn statement_before(code: &str, offset: usize) -> Option<(String, bool)> {
     None
 }
 
-fn parse_statement(statement: &str, legacy: bool, offset: usize) -> UseContext {
-    let keyword_len = if legacy { "import".len() } else { "use".len() };
-    let body = statement[keyword_len..].trim_start();
+fn parse_statement(statement: &str, offset: usize) -> UseContext {
+    let body = statement["use".len()..].trim_start();
 
     if let Some(brace) = body.find('{') {
         let inside = &body[brace + 1..];
@@ -92,8 +88,8 @@ fn parse_statement(statement: &str, legacy: bool, offset: usize) -> UseContext {
             .trim_end()
             .strip_suffix("::")
             .and_then(segments_of);
-        // `import` takes no list; a closed list is a finished path.
-        let Some(segments) = base.filter(|_| !legacy && !inside.contains('}')) else {
+        // A closed list is a finished path.
+        let Some(segments) = base.filter(|_| !inside.contains('}')) else {
             return UseContext::Nothing;
         };
         let mut items: Vec<&str> = inside.split(',').collect();
@@ -109,7 +105,6 @@ fn parse_statement(statement: &str, legacy: bool, offset: usize) -> UseContext {
             .collect();
         let partial_start = offset - partial.len();
         return UseContext::Path(UsePrefix {
-            legacy,
             segments,
             listed: Some(listed),
             partial_start,
@@ -128,24 +123,12 @@ fn parse_statement(statement: &str, legacy: bool, offset: usize) -> UseContext {
     };
     match segments {
         Some(segments) if is_partial_identifier(partial) => UseContext::Path(UsePrefix {
-            legacy,
             segments,
             listed: None,
             partial_start: offset - partial.len(),
         }),
         _ => UseContext::Nothing,
     }
-}
-
-/// `Some(legacy)` when `line` starts with `use` or `import` and a space.
-fn keyword(line: &str) -> Option<bool> {
-    [("use", false), ("import", true)]
-        .into_iter()
-        .find_map(|(word, legacy)| {
-            line.strip_prefix(word)
-                .filter(|rest| rest.starts_with(char::is_whitespace))
-                .map(|_| legacy)
-        })
 }
 
 /// A line that can sit inside a `{ ... }` list: names, commas, blanks.
@@ -173,20 +156,17 @@ pub(super) fn completions<S: ProjectSource>(
     let range = byte_range_to_lsp_range(source, prefix.partial_start, offset);
 
     if prefix.segments.is_empty() {
-        return path_starts(&project, prefix.legacy, range);
+        return path_starts(&project, range);
     }
 
     let relative = modules::is_relative_prefix(&prefix.segments[0]);
     // A bare path to the package's own schemas is an error
     // (`import::bare-own-schema-path`), so nothing is offered along it: they
-    // are reached through `package::`, `parent::` or `self::`. The legacy
-    // `import` has no such prefixes.
-    if !prefix.legacy && !relative && !leaves_the_package(&project, &prefix.segments[0]) {
+    // are reached through `package::`, `parent::` or `self::`.
+    if !relative && !leaves_the_package(&project, &prefix.segments[0]) {
         return vec![];
     }
-    let Some(base) = modules::resolve_path(&prefix.segments, prefix.legacy, uri) else {
-        return vec![]; // `parent::` above the top
-    };
+    let base = modules::resolve_path(&prefix.segments, uri);
     // A relative path stays inside the package.
     let schema = project
         .docs
@@ -211,9 +191,7 @@ pub(super) fn completions<S: ProjectSource>(
         .collect();
     if schema.is_some() {
         items.extend(declared().iter().map(|d| declared_item(d, range)));
-        if !prefix.legacy {
-            items.extend(glob_and_list(&base, range));
-        }
+        items.extend(glob_and_list(&base, range));
     }
     items
 }
@@ -229,21 +207,11 @@ pub(super) fn leaves_the_package(project: &Project, first: &str) -> bool {
 /// `use ` itself: the package's declared dependencies, then `self` / `parent` /
 /// `package` and `std`. The package's own schemas are not offered here: they
 /// are reached through `package::`, `parent::` or `self::`, so a bare one would
-/// be an error (`import::bare-own-schema-path`). The legacy `import` has no
-/// such prefixes and still lists them.
-pub(super) fn path_starts(project: &Project, legacy: bool, range: Range) -> Vec<CompletionItem> {
-    let mut items: Vec<CompletionItem> = match legacy {
-        true => modules::children(project, &[], true)
-            .iter()
-            .map(|child| sorted(child_item(child, range), '0'))
-            .collect(),
-        false => vec![],
-    };
+/// be an error (`import::bare-own-schema-path`).
+pub(super) fn path_starts(project: &Project, range: Range) -> Vec<CompletionItem> {
+    let mut items: Vec<CompletionItem> = vec![];
 
     for dependency in &project.dependencies {
-        if items.iter().any(|item| item.label == dependency.name) {
-            continue;
-        }
         let indexed = project
             .docs
             .iter()
@@ -271,30 +239,25 @@ pub(super) fn path_starts(project: &Project, legacy: bool, range: Range) -> Vec<
         items.push(sorted(item, '1'));
     }
 
-    if !legacy {
-        for prefix in vocabulary::keywords_of_kind(KeywordKind::PathPrefix) {
-            let item = segment_item(
-                prefix.text,
-                prefix.description.to_string(),
-                CompletionItemKind::KEYWORD,
-                true,
-                range,
-            );
-            items.push(sorted(item, '2'));
-        }
-        let mut std = segment_item(
-            stdlib::NAME,
-            "the standard library".to_string(),
-            CompletionItemKind::MODULE,
+    for prefix in vocabulary::keywords_of_kind(KeywordKind::PathPrefix) {
+        let item = segment_item(
+            prefix.text,
+            prefix.description.to_string(),
+            CompletionItemKind::KEYWORD,
             true,
             range,
         );
-        std.documentation = project
-            .package_docs
-            .get(stdlib::NAME)
-            .map(markdown);
-        items.push(sorted(std, '3'));
+        items.push(sorted(item, '2'));
     }
+    let mut std = segment_item(
+        stdlib::NAME,
+        "the standard library".to_string(),
+        CompletionItemKind::MODULE,
+        true,
+        range,
+    );
+    std.documentation = project.package_docs.get(stdlib::NAME).map(markdown);
+    items.push(sorted(std, '3'));
     items
 }
 
@@ -428,7 +391,6 @@ mod tests {
         partial_start: usize,
     ) -> Option<UseContext> {
         Some(UseContext::Path(UsePrefix {
-            legacy: false,
             segments: segments.iter().map(|s| s.to_string()).collect(),
             listed: listed.map(|l| l.iter().map(|s| s.to_string()).collect()),
             partial_start,
@@ -492,18 +454,10 @@ mod tests {
             "use a::{\n    B\n}\nst",
             "struct S {\n    user: u32\n    use",
             "protocol P {\n    function f",
+            "import types::",
         ] {
             assert_eq!(at_end(source), None, "{source:?}");
         }
-    }
-
-    #[test]
-    fn the_legacy_import_takes_a_plain_path() {
-        let Some(UseContext::Path(prefix)) = at_end("import types::") else {
-            panic!()
-        };
-        assert!(prefix.legacy);
-        assert_eq!(at_end("import types::{"), Some(UseContext::Nothing));
     }
 
     const MANIFEST: &str = "congregation app\nspecification_version = 1\n\ndependencies = {\n    \
@@ -923,18 +877,6 @@ mod tests {
             docs_for(&documented("use std::http::"), "*"),
             None,
             "glob and list have none"
-        );
-    }
-
-    #[test]
-    fn the_legacy_import_offers_plain_paths_only() {
-        assert_eq!(
-            labels(&complete("import ")),
-            ["api", "types", "net", "shared"]
-        );
-        assert_eq!(
-            labels(&complete("import types::")),
-            ["Kind", "NotFound", "User"]
         );
     }
 }
