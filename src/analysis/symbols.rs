@@ -1,7 +1,7 @@
 // Symbol table building from AST
 
-use crate::util::{byte_range_to_lsp_range, clamped, word_occurrences};
-use comline_core::schema::idl::grammar::{Declaration, Document};
+use crate::util::{byte_range_to_lsp_range, clamped, code_only, follows_keyword, word_occurrences};
+use comline_core::schema::idl::grammar::{Declaration, Document, Field};
 use lsp_types::{Location, SymbolKind, Url};
 use std::collections::HashMap;
 
@@ -35,8 +35,18 @@ pub struct Symbol {
     /// and all. What core's own diagnostics span, and what a "delete this
     /// one" quick fix has to remove.
     pub decl_span: (usize, usize),
-    /// For structs/protocols: list of field/function names
-    pub children: Vec<String>,
+    /// Its fields, variants, functions or settings.
+    pub children: Vec<Member>,
+}
+
+/// A named part of a declaration: a field, a variant, a function, a setting.
+#[derive(Debug, Clone)]
+pub struct Member {
+    pub name: String,
+    /// All of it, its docstring and annotations too.
+    pub span: (usize, usize),
+    /// Its own name, somewhere in `span`.
+    pub name_span: (usize, usize),
 }
 
 /// Every declared name in one document, in declaration order.
@@ -164,8 +174,8 @@ impl Default for SymbolTable {
 ///
 /// Scanned off the source rather than the AST because the grammar's
 /// `Identifier` carries only its text, with no span to match an offset
-/// against - the same reason `declaration_name_span` locates a name within
-/// its declaration's span.
+/// against - the same reason `name_in` locates a name within its
+/// declaration's span.
 pub fn namespace_at(source: &str, offset: usize) -> Namespace {
     let Some((start, _)) = crate::util::word_range_at(source, offset) else {
         return Namespace::Declaration;
@@ -187,21 +197,33 @@ pub fn namespace_at(source: &str, offset: usize) -> Namespace {
 /// Build symbol table from parsed AST
 pub fn build_symbol_table(document: &Document, uri: &Url, source: &str) -> SymbolTable {
     let mut table = SymbolTable::new();
+    let code = code_only(source);
+    let member = |name: String, span, is_it: fn(&str, &str) -> bool| Member {
+        name_span: name_in(&code, span, &name, is_it),
+        name,
+        span,
+    };
+    let fields = |fields: &[rust_sitter::Spanned<Field>]| -> Vec<Member> {
+        fields
+            .iter()
+            .map(|f| member(f.name(), f.span, before_colon))
+            .collect()
+    };
 
     // Walk through all declarations (each is `Spanned<Declaration>` — deref to match)
     for declaration in &document.0 {
         // Per declaration: its keyword (to find its own name in the
         // source), the LSP kind to report, which namespace the name lives
-        // in, and its member names. Several of the kind choices are
-        // stand-ins, noted where they are made.
-        let (keyword, name, kind, namespace, children): (_, _, _, _, Vec<String>) =
+        // in, and its members. Several of the kind choices are stand-ins,
+        // noted where they are made.
+        let (keyword, name, kind, namespace, children): (_, _, _, _, Vec<Member>) =
             match &**declaration {
                 Declaration::Struct(s) => (
                     "struct",
                     s.name(),
                     SymbolKind::STRUCT,
                     Namespace::Declaration,
-                    s.fields().iter().map(|f| f.name()).collect(),
+                    fields(s.fields()),
                 ),
                 Declaration::Enum(e) => (
                     "enum",
@@ -210,7 +232,11 @@ pub fn build_symbol_table(document: &Document, uri: &Url, source: &str) -> Symbo
                     Namespace::Declaration,
                     e.variants()
                         .iter()
-                        .map(|v| v.identifier().text.clone())
+                        .map(|v| Member {
+                            name: v.identifier().text.clone(),
+                            span: v.span,
+                            name_span: v.span,
+                        })
                         .collect(),
                 ),
                 Declaration::Protocol(p) => (
@@ -218,7 +244,14 @@ pub fn build_symbol_table(document: &Document, uri: &Url, source: &str) -> Symbo
                     p.name(),
                     SymbolKind::INTERFACE,
                     Namespace::Declaration,
-                    p.functions().iter().map(|f| f.name()).collect(),
+                    p.functions()
+                        .iter()
+                        .map(|f| {
+                            member(f.name(), f.span, |before, _| {
+                                follows_keyword(before, "function")
+                            })
+                        })
+                        .collect(),
                 ),
                 Declaration::Const(c) => (
                     "const",
@@ -247,7 +280,7 @@ pub fn build_symbol_table(document: &Document, uri: &Url, source: &str) -> Symbo
                     e.name(),
                     SymbolKind::EVENT,
                     Namespace::Declaration,
-                    e.fields().iter().map(|f| f.name()).collect(),
+                    fields(e.fields()),
                 ),
                 // `FUNCTION`: a validator is referenced like one is called
                 // (`StringBounds(min=3, max=10)`), parameters and all.
@@ -256,7 +289,10 @@ pub fn build_symbol_table(document: &Document, uri: &Url, source: &str) -> Symbo
                     v.name(),
                     SymbolKind::FUNCTION,
                     Namespace::Declaration,
-                    v.properties().iter().map(|p| p.name()).collect(),
+                    v.properties()
+                        .iter()
+                        .map(|p| member(p.name(), p.span, before_colon))
+                        .collect(),
                 ),
                 Declaration::Settings(s) => {
                     // An unnamed settings block applies implicitly to its
@@ -271,7 +307,14 @@ pub fn build_symbol_table(document: &Document, uri: &Url, source: &str) -> Symbo
                         name,
                         SymbolKind::OBJECT,
                         Namespace::SettingsPreset,
-                        s.entries().iter().map(|e| e.key()).collect(),
+                        s.entries()
+                            .iter()
+                            .map(|e| Member {
+                                name: e.key(),
+                                span: e.span,
+                                name_span: key_span(source, &code, e.span),
+                            })
+                            .collect(),
                     )
                 }
                 Declaration::Import(_) | Declaration::Use(_) => {
@@ -280,7 +323,9 @@ pub fn build_symbol_table(document: &Document, uri: &Url, source: &str) -> Symbo
                 }
             };
 
-        let name_span = declaration_name_span(source, declaration.span, keyword, &name);
+        let name_span = name_in(&code, declaration.span, &name, |before, _| {
+            follows_keyword(before, keyword)
+        });
         table.insert(Symbol {
             name,
             kind,
@@ -298,32 +343,36 @@ pub fn build_symbol_table(document: &Document, uri: &Url, source: &str) -> Symbo
     table
 }
 
-/// The byte range of a declaration's own name: the first whole-word `name`
-/// inside the declaration's span that directly follows its `keyword`
-/// (`struct User`) - not just the first `User` anywhere in the file, which
-/// could be inside `UserProfile`, a `use` line, or a docstring. Rename
-/// edits this range and a cursor is matched against it, so it has to be
-/// exact.
-fn declaration_name_span(
-    source: &str,
+/// The byte range of the name of what `span` spans: the first whole word
+/// `name` in it that `is_it`, given what's before and after that word. Rename
+/// edits this range and a cursor is matched against it, so it has to be exact:
+/// not the `User` in a `UserProfile`, nor one in a docstring, which is why
+/// `code` is the file's [`code_only`].
+fn name_in(
+    code: &str,
     span: (usize, usize),
-    keyword: &str,
     name: &str,
+    is_it: impl Fn(&str, &str) -> bool,
 ) -> (usize, usize) {
-    let (start, text) = clamped(source, span);
-
-    let offset = word_occurrences(text, name)
+    let (start, text) = clamped(code, span);
+    word_occurrences(text, name)
         .into_iter()
-        .find(|&i| {
-            let before = text[..i].trim_end();
-            word_occurrences(before, keyword)
-                .last()
-                .is_some_and(|&k| k + keyword.len() == before.len())
-        })
-        .map(|i| start + i)
-        .unwrap_or(start);
+        .find(|&i| is_it(&text[..i], &text[i + name.len()..]))
+        .map_or((start, start), |i| (start + i, start + i + name.len()))
+}
 
-    (offset, offset + name.len())
+/// A field's name, or a validator property's, is the word its `:` follows.
+fn before_colon(_: &str, after: &str) -> bool {
+    let after = after.trim_start();
+    after.starts_with(':') && !after.starts_with("::")
+}
+
+/// The key of the setting at `span`: all up to its `=`. A quoted segment of it
+/// may have an `=` too, so that's looked for in `code`.
+fn key_span(source: &str, code: &str, span: (usize, usize)) -> (usize, usize) {
+    let (start, setting) = clamped(code, span);
+    let end = start + setting.find('=').unwrap_or(setting.len());
+    (start, start + source[start..end].trim_end().len())
 }
 
 #[cfg(test)]
@@ -357,8 +406,8 @@ enum Role {
         let user_symbol = table.get_in("User", Namespace::Declaration).unwrap();
         assert_eq!(user_symbol.kind, SymbolKind::STRUCT);
         assert_eq!(user_symbol.children.len(), 2);
-        assert!(user_symbol.children.contains(&"name".to_string()));
-        assert!(user_symbol.children.contains(&"age".to_string()));
+        assert_eq!(user_symbol.children[0].name, "name");
+        assert_eq!(user_symbol.children[1].name, "age");
 
         let role_symbol = table.get_in("Role", Namespace::Declaration).unwrap();
         assert_eq!(role_symbol.kind, SymbolKind::ENUM);
@@ -484,5 +533,85 @@ protocol UserService {
 
         assert_eq!(range.start, lsp_types::Position::new(7, 7));
         assert_eq!(range.end, lsp_types::Position::new(7, 11));
+    }
+
+    #[test]
+    fn a_docstring_saying_the_declaration_is_not_it() {
+        let source = "/// A struct User is a person\nstruct User {\n    name: string\n}\n";
+        let uri = Url::parse("file:///test.ids").unwrap();
+        let result = parser::parse(source).unwrap();
+
+        let table = build_symbol_table(&result.document.unwrap(), &uri, source);
+        let user = table.get_in("User", Namespace::Declaration).unwrap();
+        assert_eq!(user.name_span.0, source.rfind("User").unwrap());
+    }
+
+    #[test]
+    fn every_member_is_placed_at_its_own_name() {
+        let source = r#"struct UserId {
+    id: u64
+}
+
+struct User {
+    /// The name: what a User is called
+    @validators = [Bounds(name = 1)]
+    name: string
+    id : UserId
+}
+
+enum Role {
+    User
+}
+
+protocol P {
+    /// The function get
+    function get(get: u64) -> User;
+}
+
+validator V for string {
+    max: u32 = 3
+}
+
+settings S {
+    a."x=y::z" = true
+    b.c = "b.c"
+}
+"#;
+        let uri = Url::parse("file:///test.ids").unwrap();
+        let result = parser::parse(source).unwrap();
+        let table = build_symbol_table(&result.document.unwrap(), &uri, source);
+
+        // Each member's name, the text before it on its line, and its span's
+        // first word.
+        let members: Vec<(&str, &str, &str, &str)> = table
+            .all_symbols()
+            .iter()
+            .flat_map(|symbol| &symbol.children)
+            .map(|m| {
+                let (start, end) = m.name_span;
+                let line = source[..start].rfind('\n').unwrap() + 1;
+                let whole = &source[m.span.0..m.span.1];
+                assert!(m.span.0 <= start && end <= m.span.1, "{m:?}");
+                (
+                    m.name.as_str(),
+                    &source[start..end],
+                    source[line..start].trim_start(),
+                    whole.split_whitespace().next().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            members,
+            [
+                ("id", "id", "", "id:"),
+                ("name", "name", "", "///"),
+                ("id", "id", "", "id"),
+                ("User", "User", "", "User"),
+                ("get", "get", "function ", "///"),
+                ("max", "max", "", "max:"),
+                ("a.x=y::z", "a.\"x=y::z\"", "", "a.\"x=y::z\""),
+                ("b.c", "b.c", "", "b.c"),
+            ]
+        );
     }
 }

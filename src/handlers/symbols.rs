@@ -3,7 +3,8 @@
 use crate::analysis::project::Project;
 use crate::analysis::symbols;
 use crate::parser;
-use lsp_types::{DocumentSymbol, Range, SymbolInformation, SymbolKind, Url};
+use crate::util::byte_range_to_lsp_range;
+use lsp_types::{DocumentSymbol, SymbolInformation, SymbolKind, Url};
 
 /// Get document symbols for outline view
 #[allow(deprecated)] // DocumentSymbol uses deprecated fields
@@ -12,66 +13,53 @@ pub fn get_document_symbols(source: &str, uri: &Url) -> Vec<DocumentSymbol> {
         return vec![];
     };
 
-    // Build symbol table
-    let symbol_table = symbols::build_symbol_table(&document, uri, source);
+    let range = |(start, end)| byte_range_to_lsp_range(source, start, end);
 
-    // Convert to LSP DocumentSymbols
-    symbol_table
+    symbols::build_symbol_table(&document, uri, source)
         .all_symbols()
         .iter()
         .map(|symbol| {
+            // What the children of a symbol of this kind are.
+            let kind = match symbol.kind {
+                SymbolKind::STRUCT => SymbolKind::FIELD,
+                SymbolKind::INTERFACE => SymbolKind::METHOD,
+                _ => SymbolKind::PROPERTY,
+            };
             let children: Vec<DocumentSymbol> = symbol
                 .children
                 .iter()
-                .map(|child_name| {
-                    // Create a child symbol (field or function)
-                    let kind = match symbol.kind {
-                        SymbolKind::STRUCT => SymbolKind::FIELD,
-                        SymbolKind::INTERFACE => SymbolKind::METHOD,
-                        _ => SymbolKind::PROPERTY,
-                    };
-
-                    // Try to find the child's position in source
-                    let child_range = find_child_range(source, child_name, &symbol.name);
-
-                    DocumentSymbol {
-                        name: child_name.clone(),
-                        detail: None,
-                        kind,
-                        tags: None,
-                        deprecated: None,
-                        range: child_range,
-                        selection_range: child_range,
-                        children: None,
-                    }
+                .map(|member| DocumentSymbol {
+                    name: member.name.clone(),
+                    detail: None,
+                    kind,
+                    tags: None,
+                    deprecated: None,
+                    range: range(member.span),
+                    selection_range: range(member.name_span),
+                    children: None,
                 })
                 .collect();
 
             DocumentSymbol {
                 name: symbol.name.clone(),
-                detail: Some(format_symbol_detail(symbol.kind, &symbol.children)),
+                detail: Some(format_symbol_detail(symbol.kind, children.len())),
                 kind: symbol.kind,
                 tags: None,
                 deprecated: None,
-                range: symbol.location.range,
-                selection_range: symbol.location.range,
-                children: if children.is_empty() {
-                    None
-                } else {
-                    Some(children)
-                },
+                range: range(symbol.decl_span),
+                selection_range: range(symbol.name_span),
+                children: (!children.is_empty()).then_some(children),
             }
         })
         .collect()
 }
 
 /// Format symbol detail string (e.g., "3 fields", "2 methods")
-fn format_symbol_detail(kind: SymbolKind, children: &[String]) -> String {
-    if children.is_empty() {
+fn format_symbol_detail(kind: SymbolKind, count: usize) -> String {
+    if count == 0 {
         return String::new();
     }
 
-    let count = children.len();
     let (one, many) = match kind {
         SymbolKind::STRUCT => ("field", "fields"),
         SymbolKind::INTERFACE => ("function", "functions"),
@@ -80,42 +68,6 @@ fn format_symbol_detail(kind: SymbolKind, children: &[String]) -> String {
     };
 
     format!("{count} {}", if count == 1 { one } else { many })
-}
-
-/// Find a child's range within its parent declaration
-fn find_child_range(source: &str, child_name: &str, parent_name: &str) -> Range {
-    // Find parent, then search for child within it
-    if let Some(parent_pos) = source.find(parent_name) {
-        if let Some(relative_pos) = source[parent_pos..].find(child_name) {
-            let pos = parent_pos + relative_pos;
-            return byte_offset_to_range(source, pos, child_name.len());
-        }
-    }
-
-    // Fallback
-    Range::default()
-}
-
-/// Convert byte offset to LSP Range
-fn byte_offset_to_range(source: &str, offset: usize, length: usize) -> Range {
-    use lsp_types::Position;
-
-    let line_starts: Vec<usize> = std::iter::once(0)
-        .chain(source.match_indices('\n').map(|(i, _)| i + 1))
-        .collect();
-
-    let line = line_starts
-        .iter()
-        .position(|&start| start > offset)
-        .unwrap_or(line_starts.len())
-        - 1;
-    let line_start = line_starts[line];
-    let column = source[line_start..offset].chars().count();
-
-    let start = Position::new(line as u32, column as u32);
-    let end = Position::new(line as u32, (column + length) as u32);
-
-    Range { start, end }
 }
 
 /// Workspace symbol search over `files` (`(uri, source)` pairs): every
@@ -159,6 +111,7 @@ fn fuzzy_matches(name: &str, query: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lsp_types::Position;
 
     #[test]
     fn same_named_units_each_get_their_own_outline_entry() {
@@ -206,6 +159,27 @@ enum Role {
         // Check enum
         assert_eq!(symbols[1].name, "Role");
         assert_eq!(symbols[1].kind, SymbolKind::ENUM);
+    }
+
+    #[test]
+    fn an_entry_covers_its_declaration_and_selects_its_name() {
+        // `User`'s `name` used to point into `UserId`, the first `User` in the
+        // file, and an entry's range was only its name.
+        let source = "struct UserId {\n    name: string\n}\n\n\
+                      /// 😀 A person\nstruct User {\n    /// Theirs\n    name: string\n}\n";
+        let uri = Url::parse("file:///test.ids").unwrap();
+        let symbols = get_document_symbols(source, &uri);
+
+        let lines = |r: lsp_types::Range| (r.start.line, r.end.line);
+        let user = &symbols[1];
+        assert_eq!(lines(user.range), (4, 8), "with its docstring, to its `}}`");
+        assert_eq!(user.selection_range.start, Position::new(5, 7));
+        assert_eq!(user.selection_range.end, Position::new(5, 11));
+
+        let name = &user.children.as_ref().unwrap()[0];
+        assert_eq!(lines(name.range), (6, 7));
+        assert_eq!(name.selection_range.start, Position::new(7, 4));
+        assert_eq!(name.selection_range.end, Position::new(7, 8));
     }
 
     #[test]

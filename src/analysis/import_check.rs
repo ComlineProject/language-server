@@ -38,7 +38,7 @@ use crate::analysis::project::{named_type_sites, validator_sites, Project, Proje
 use crate::analysis::source::DependencyKind;
 use crate::analysis::stdlib;
 use crate::analysis::symbols::Namespace;
-use crate::util::{clamped, closest, follows_as, is_identifier, word_occurrences};
+use crate::util::{clamped, closest, follows_keyword, is_identifier, word_occurrences};
 
 /// What [`check`] found for one file.
 pub struct ImportCheck {
@@ -649,7 +649,7 @@ fn find_in(text: &str, base: usize, word: &str, segment: bool) -> Option<(usize,
         .into_iter()
         .find(|&i| {
             let followed_by_path = text[i + word.len()..].starts_with("::");
-            followed_by_path == segment && !follows_as(&text[..i])
+            followed_by_path == segment && !follows_keyword(&text[..i], "as")
         })
         .map(|i| (base + i, base + i + word.len()))
 }

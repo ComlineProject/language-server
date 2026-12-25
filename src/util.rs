@@ -118,12 +118,13 @@ pub fn clamped(source: &str, span: (usize, usize)) -> (usize, &str) {
     (start, &source[start..end])
 }
 
-/// Whether a word right after `before` is the alias in `... as Alias`.
-pub fn follows_as(before: &str) -> bool {
+/// Whether a word right after `before` is what `keyword` introduces: `User` in
+/// `struct User`, `Alias` in `... as Alias`.
+pub fn follows_keyword(before: &str, keyword: &str) -> bool {
     before
         .trim_end()
-        .strip_suffix("as")
-        .is_some_and(|rest| rest.ends_with(char::is_whitespace))
+        .strip_suffix(keyword)
+        .is_some_and(|rest| !rest.ends_with(is_ident_char))
 }
 
 /// Where the word that ends at byte `offset` starts: `offset` itself when no

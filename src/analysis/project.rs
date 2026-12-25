@@ -20,7 +20,7 @@ use crate::analysis::names::Names;
 use crate::analysis::parse_cache;
 use crate::analysis::source::{self, DeclaredDependency, ProjectSource};
 use crate::analysis::symbols::{self, Namespace, Symbol, SymbolTable};
-use crate::util::{byte_range_to_lsp_range, clamped, follows_as, word_occurrences};
+use crate::util::{byte_range_to_lsp_range, clamped, follows_keyword, word_occurrences};
 
 /// One parsed project file.
 pub struct ProjectDoc<'a> {
@@ -557,7 +557,7 @@ impl<'a> Project<'a> {
             .flat_map(|u| {
                 occurrences_in(here.source, u.span, &target_name)
                     .into_iter()
-                    .filter(move |&offset| !follows_as(&here.source[u.span.0..offset]))
+                    .filter(move |&offset| !follows_keyword(&here.source[u.span.0..offset], "as"))
             })
             .map(|offset| self.reference(here, offset, &target_name, true))
             .collect()

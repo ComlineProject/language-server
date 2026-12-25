@@ -200,6 +200,21 @@ struct Request {
     }
 
     #[test]
+    fn test_rename_edits_the_declaration_not_its_docstring() {
+        // The docstring says `struct User` as well, before the declaration
+        // does.
+        let source =
+            "/// A struct User is a person\nstruct User {\n    id: u64\n}\n\nstruct S {\n    u: User\n}\n";
+        let uri = Url::parse("file:///test.ids").unwrap();
+
+        let edit = rename_symbol(source, &uri, Position::new(6, 8), "Person").unwrap();
+        assert_eq!(
+            edits_by_file(edit),
+            vec![("test.ids".into(), 1, 7), ("test.ids".into(), 6, 7)]
+        );
+    }
+
+    #[test]
     fn test_rename_edits_each_occurrence_exactly_once() {
         // Previously every reference resolved to the first `User` in the
         // file, so rename produced duplicate edits at the declaration and
