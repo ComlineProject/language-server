@@ -133,28 +133,23 @@ pub fn get_hover_info_with_project<S: ProjectSource>(
         ));
     }
 
-    // A primitive type.
-    if let Some(primitive) = vocabulary::primitive(word) {
-        return Some(create_type_hover(word, primitive.description));
+    // The name of a field, of a struct or an error.
+    let on_name = |(start, end): (usize, usize)| start <= offset && offset <= end;
+    let symbols = project.docs[active].symbols.all_symbols();
+    let member = symbols.iter().find_map(|symbol| {
+        let mut children = symbol.children.iter();
+        let index = children.position(|member| on_name(member.name_span))?;
+        Some((symbol, index))
+    });
+    if let Some((container, index)) = member {
+        let schemas = Names::of(&project).sized_from(active);
+        let sizes = WireSizes::new(&schemas, &project);
+        return create_field_hover(container, index, document, &sizes);
     }
 
-    // The name of a field, of a struct or an error.
-    let symbols = project.docs[active].symbols.all_symbols();
-    let (container, index) = symbols.iter().find_map(|symbol| {
-        let on_name = |(start, end): (usize, usize)| start <= offset && offset <= end;
-        let index = symbol
-            .children
-            .iter()
-            .position(|member| on_name(member.name_span))?;
-        Some((symbol, index))
-    })?;
-    let schemas = Names::of(&project).sized_from(active);
-    create_field_hover(
-        container,
-        index,
-        document,
-        &WireSizes::new(&schemas, &project),
-    )
+    // A primitive type.
+    let primitive = vocabulary::primitive(word)?;
+    Some(create_type_hover(word, primitive.description))
 }
 
 /// A range in each format that has one, by the format's name.

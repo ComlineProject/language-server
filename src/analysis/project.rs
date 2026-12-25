@@ -1,7 +1,7 @@
 //! A parsed view of every file the language server can see, and the one
 //! name-resolution rule go-to-definition, find-references and rename all
-//! share: [`Project::resolve`]. References are then, by construction,
-//! exactly the places whose go-to-definition lands on the same declaration.
+//! share: `Project::uses_in`. References are then, by construction, exactly
+//! the places whose go-to-definition lands on the same declaration.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -99,7 +99,7 @@ pub struct Project<'a> {
     pub connections: Vec<crate::analysis::connections::TableEntry>,
 }
 
-/// A declaration [`Project::resolve`] found: which file (an index into
+/// A declaration a name refers to: which file (an index into
 /// [`Project::docs`]) and which symbol within it.
 ///
 /// The symbol is an index, not a name. Keyed by name, a target could not
@@ -322,8 +322,17 @@ impl<'a> Project<'a> {
         self.docs.iter().position(|d| d.uri == uri)
     }
 
-    /// What `written`, a name in a type position of `docs[doc]`, refers to, by
-    /// the file's own scope - the way `comline build` sees it (core#290):
+    /// A declaration of `docs[doc]` itself named `written` (a bare name).
+    fn local(&self, doc: usize, written: &str, namespace: Namespace) -> Option<Target> {
+        if written.contains("::") {
+            return None;
+        }
+        let symbol = self.docs[doc].symbols.index_in(written, namespace)?;
+        Some(Target { doc, symbol })
+    }
+
+    /// What `written`, a name `docs[doc]` uses, refers to, by the file's own
+    /// `scope` - the way `comline build` sees it (core#290):
     /// 1. a declaration in that same file;
     /// 2. what one of that file's own `use`s brings in: a name it imports (or
     ///    its `as` alias, so the target's real name comes back), or a
@@ -336,46 +345,16 @@ impl<'a> Project<'a> {
     /// nothing, even where another file declares it - for diagnostics,
     /// references and rename, and for go-to-definition and hover alike. The
     /// missing `use` is the diagnostic's to report, and its quick fix's to add.
-    pub fn resolve(&self, doc: usize, written: &str, namespace: Namespace) -> Option<Target> {
-        if let Some(target) = self.local(doc, written, namespace) {
+    fn resolve(&self, scope: &Scope<'_>, doc: usize, written: &str) -> Option<Target> {
+        if let Some(target) = self.local(doc, written, Namespace::Declaration) {
             return Some(target);
-        }
-        if namespace != Namespace::Declaration {
-            return None;
-        }
-        let names = Names::of(self);
-        self.resolve_in(&names.scope(doc), doc, written, namespace)
-    }
-
-    /// A declaration of `docs[doc]` itself named `written` (a bare name).
-    fn local(&self, doc: usize, written: &str, namespace: Namespace) -> Option<Target> {
-        if written.contains("::") {
-            return None;
-        }
-        let symbol = self.docs[doc].symbols.index_in(written, namespace)?;
-        Some(Target { doc, symbol })
-    }
-
-    /// [`Project::resolve`] with the file's `scope` already built: what a loop
-    /// over many names asks.
-    pub(crate) fn resolve_in(
-        &self,
-        scope: &Scope<'_>,
-        doc: usize,
-        written: &str,
-        namespace: Namespace,
-    ) -> Option<Target> {
-        if let Some(target) = self.local(doc, written, namespace) {
-            return Some(target);
-        }
-        if namespace != Namespace::Declaration {
-            return None;
         }
         match scope.resolve(written) {
             Ok(resolved) => match resolved.target {
                 Some((schema, name)) => {
                     let index = self.docs.iter().position(|d| d.namespace == schema)?;
-                    let symbol = self.docs[index].symbols.index_in(&name, namespace)?;
+                    let symbols = &self.docs[index].symbols;
+                    let symbol = symbols.index_in(&name, Namespace::Declaration)?;
                     Some(Target { doc: index, symbol })
                 }
                 // The `use` that brings it in is an error (a bare path to one
@@ -427,32 +406,80 @@ impl<'a> Project<'a> {
             .map(|symbol| Target { doc, symbol })
     }
 
+    /// Each name `docs[doc]` uses for a declaration, whatever it is written
+    /// for: where it is, and the declaration. A path (`types::User`) is where
+    /// its last segment is, which names the declaration. Only names core reads
+    /// are ones, so never the name of a field or a variant, or a word in a
+    /// comment. `code` is the file's [`code_only`]; a name elsewhere than
+    /// `wanted` is left out.
+    fn uses_in(
+        &self,
+        names: &Names,
+        doc: usize,
+        code: &str,
+        wanted: impl Fn((usize, usize)) -> bool,
+    ) -> Vec<((usize, usize), Target)> {
+        let scope = names.scope(doc);
+        let resolve = |name: &str| self.resolve(&scope, doc, name);
+        let written = names_written(&self.docs[doc].document.0);
+        let located = locate(Some(code), &written);
+
+        let mut found = Vec::new();
+        for (i, (name, ((_, end), exact))) in written.iter().zip(located).enumerate() {
+            let last = name.name.rsplit("::").next().unwrap_or_default();
+            let place = (end - last.len(), end);
+            if !exact || !wanted(place) {
+                continue;
+            }
+            // The value of an enum, right after its type, is a variant, also
+            // where a constant has the same name.
+            let of_enum = i.checked_sub(1).map(|i| &written[i]).is_some_and(|ty| {
+                ty.role == Role::Type
+                    && ty.within.1 == name.within.0
+                    && resolve(&ty.name)
+                        .and_then(|ty| self.symbol(&ty))
+                        .is_some_and(|ty| ty.kind == SymbolKind::ENUM)
+            });
+            if !of_enum {
+                found.extend(resolve(&name.name).map(|target| (place, target)));
+            }
+        }
+        found
+    }
+
     /// What the cursor at `offset` names.
     ///
-    /// A declaration's own name resolves by position; anything else is a
-    /// reference, resolved by name in whatever namespace its position
-    /// allows. Shared by go-to-definition, find-references and rename so
-    /// the three cannot disagree about which `Test` is meant.
+    /// A declaration's own name resolves by position, and any other has to be
+    /// one that refers to something there: in a `use`, after an `@settings =`,
+    /// or used in a declaration (`Project::uses_in`). Shared by
+    /// go-to-definition, find-references and rename so the three cannot
+    /// disagree about which `Test` is meant.
     pub fn target_at_cursor(&self, doc: usize, source: &str, offset: usize) -> Option<Target> {
         if let Some(target) = self.target_at(doc, offset) {
             return Some(target);
         }
+        let code = code_only(source);
         // The name is the whole path the cursor ends (`types::User`,
         // `b::Invoice`, `package::types::User`); its other segments name a
         // namespace, not a declaration.
-        let path = path_at(source, offset).filter(|path| !path.continues)?;
+        let path = path_at(&code, offset).filter(|path| !path.continues)?;
+        let on_it = |(start, end): (usize, usize)| start <= offset && offset <= end;
+
         // In a `use` it is what that one imports, also where this file has
         // something else by the name. After its `as` is the name it gets here.
-        let in_use = self.docs[doc]
-            .imports
-            .iter()
-            .find(|use_decl| use_decl.span.0 <= offset && offset <= use_decl.span.1)
-            .filter(|_| !follows_keyword(&source[..path.range.0], "as"));
-        if let Some(use_decl) = in_use {
-            return self.imported(use_decl, path.segments.last()?);
+        let mut uses = self.docs[doc].imports.iter();
+        if let Some(use_decl) = uses.find(|use_decl| on_it(use_decl.span)) {
+            let item = match follows_keyword(&code[..path.range.0], "as") {
+                true => use_decl.resolved.absolute_namespace.last()?,
+                false => path.segments.last()?,
+            };
+            return self.imported(use_decl, item);
         }
-        let namespace = symbols::namespace_at(source, offset);
-        self.resolve(doc, &path.segments.join("::"), namespace)
+        if symbols::namespace_at(&code, offset) == Namespace::SettingsPreset {
+            return self.local(doc, &path.segments.join("::"), Namespace::SettingsPreset);
+        }
+        let uses = self.uses_in(&Names::of(self), doc, &code, on_it);
+        uses.into_iter().next().map(|(_, target)| target)
     }
 
     /// The symbol `target` names.
@@ -480,7 +507,7 @@ impl<'a> Project<'a> {
             let doc = &self.docs[target.doc];
             return symbols::preset_uses(doc.source, target_name)
                 .into_iter()
-                .map(|offset| self.reference(doc, offset, target_name, true))
+                .map(|start| self.reference(doc, (start, start + target_name.len()), target_name))
                 .collect();
         }
         let names = Names::of(self);
@@ -491,34 +518,13 @@ impl<'a> Project<'a> {
             if doc.dependency.is_some() {
                 continue;
             }
-            let scope = names.scope(index);
-            let resolve = |name: &str| self.resolve_in(&scope, index, name, Namespace::Declaration);
-            let written = names_written(&doc.document.0);
+            // In scope only: a file naming `User` without importing it doesn't
+            // refer to this one, and rename mustn't edit it.
             let code = code_only(doc.source);
-            let spans = locate(Some(&code), &written);
-
-            for (i, (written_here, (span, exact))) in written.iter().zip(spans).enumerate() {
-                // In scope only: a file naming `User` without importing it
-                // doesn't refer to this one, and rename mustn't edit it.
-                if !exact || resolve(&written_here.name).as_ref() != Some(target) {
-                    continue;
+            for (place, used) in self.uses_in(&names, index, &code, |_| true) {
+                if used == *target {
+                    found.push(self.reference(doc, place, target_name));
                 }
-                // The value of an enum, right after its type, is a variant,
-                // also where a constant has the same name.
-                let of_enum = i.checked_sub(1).map(|i| &written[i]).is_some_and(|ty| {
-                    ty.role == Role::Type
-                        && ty.within.1 == written_here.within.0
-                        && resolve(&ty.name)
-                            .and_then(|ty| self.symbol(&ty))
-                            .is_some_and(|ty| ty.kind == SymbolKind::ENUM)
-                });
-                if of_enum {
-                    continue;
-                }
-                // `types::User` names the symbol by its last segment.
-                let name = written_here.name.rsplit("::").next().unwrap_or_default();
-                let offset = span.1 - name.len();
-                found.push(self.reference(doc, offset, name, name == target_name));
             }
 
             // Its own name in each `use` that imports it (`use types::User`,
@@ -527,9 +533,10 @@ impl<'a> Project<'a> {
                 if self.imported(use_decl, target_name).as_ref() != Some(target) {
                     continue;
                 }
-                for offset in occurrences_in(&code, use_decl.span, target_name) {
-                    if !follows_keyword(&code[..offset], "as") {
-                        found.push(self.reference(doc, offset, target_name, true));
+                for start in occurrences_in(&code, use_decl.span, target_name) {
+                    if !follows_keyword(&code[..start], "as") {
+                        let place = (start, start + target_name.len());
+                        found.push(self.reference(doc, place, target_name));
                     }
                 }
             }
@@ -538,19 +545,15 @@ impl<'a> Project<'a> {
         found
     }
 
-    fn reference(
-        &self,
-        doc: &ProjectDoc,
-        offset: usize,
-        name: &str,
-        spelled_as_target: bool,
-    ) -> Reference {
+    /// The reference to `target_name` at `place` in `doc`.
+    fn reference(&self, doc: &ProjectDoc, place: (usize, usize), target_name: &str) -> Reference {
+        let (start, end) = place;
         Reference {
             location: Location {
                 uri: doc.uri.clone(),
-                range: byte_range_to_lsp_range(doc.source, offset, offset + name.len()),
+                range: byte_range_to_lsp_range(doc.source, start, end),
             },
-            spelled_as_target,
+            spelled_as_target: doc.source.get(start..end) == Some(target_name),
         }
     }
 }
@@ -632,6 +635,11 @@ mod tests {
     use super::*;
     use crate::analysis::source::SourceFile;
 
+    /// What the name `written` refers to in `docs[doc]`.
+    fn resolve(project: &Project, doc: usize, written: &str) -> Option<Target> {
+        project.resolve(&Names::of(project).scope(doc), doc, written)
+    }
+
     fn files(list: &[(&str, &str)]) -> Vec<(Url, String)> {
         list.iter()
             .map(|(u, s)| (Url::parse(u).unwrap(), s.to_string()))
@@ -670,7 +678,7 @@ mod tests {
             "struct User {\n    name: string\n}\n\nstruct A {\n    u: User\n}\n\nstruct B {\n    list: User[]\n}\n",
         )]);
         let project = Project::new(all.iter());
-        let target = project.resolve(0, "User", Namespace::Declaration).unwrap();
+        let target = resolve(&project, 0, "User").unwrap();
 
         let refs = project.references(&target);
         assert_eq!(
@@ -689,13 +697,13 @@ mod tests {
             ("file:///api.ids", "struct S {\n    u: User\n}\n"),
         ]);
         let project = Project::new(all.iter());
-        let target = project.resolve(0, "User", Namespace::Declaration).unwrap();
+        let target = resolve(&project, 0, "User").unwrap();
         assert_eq!(
             lines(&project.references(&target)),
             Vec::<(String, u32, u32)>::new()
         );
 
-        assert_eq!(project.resolve(1, "User", Namespace::Declaration), None);
+        assert_eq!(resolve(&project, 1, "User"), None);
     }
 
     #[test]
@@ -707,9 +715,7 @@ mod tests {
             ("file:///unrelated.ids", "use package::other::Message\n\nstruct S {\n    m: Message\n}\n"),
         ]);
         let project = Project::new(all.iter());
-        let target = project
-            .resolve(0, "Message", Namespace::Declaration)
-            .unwrap();
+        let target = resolve(&project, 0, "Message").unwrap();
 
         let refs = project.references(&target);
         assert_eq!(
@@ -736,7 +742,7 @@ mod tests {
             ),
         ]);
         let project = Project::new(all.iter());
-        let target = project.resolve(1, "Msg", Namespace::Declaration).unwrap();
+        let target = resolve(&project, 1, "Msg").unwrap();
         assert_eq!(target.doc, 0);
         assert_eq!(project.symbol(&target).unwrap().name, "Message");
 
@@ -766,7 +772,7 @@ mod tests {
             ),
         ]);
         let project = Project::new(all.iter());
-        let target = project.resolve(0, "User", Namespace::Declaration).unwrap();
+        let target = resolve(&project, 0, "User").unwrap();
 
         let refs = project.references(&target);
         assert_eq!(
@@ -783,9 +789,7 @@ mod tests {
             ("file:///chat.ids", "use package::types::Message\n\nstruct Message {\n    local: bool\n}\n\nstruct S {\n    m: Message\n}\n"),
         ]);
         let project = Project::new(all.iter());
-        let target = project
-            .resolve(0, "Message", Namespace::Declaration)
-            .unwrap();
+        let target = resolve(&project, 0, "Message").unwrap();
 
         let refs = project.references(&target);
         assert_eq!(
@@ -891,15 +895,13 @@ mod tests {
             ),
         ]);
         let project = Project::new(all.iter());
-        let target = project
-            .resolve(1, "types::User", Namespace::Declaration)
-            .expect("through the namespace");
+        let target = resolve(&project, 1, "types::User").expect("through the namespace");
         assert_eq!(
             (target.doc, project.symbol(&target).unwrap().name.as_str()),
             (0, "User")
         );
         assert_eq!(
-            project.resolve(1, "User", Namespace::Declaration),
+            resolve(&project, 1, "User"),
             None,
             "nothing in `types` is in scope bare"
         );
@@ -920,9 +922,7 @@ mod tests {
             ("file:///pkg/src/chat.ids", chat),
         ]);
         let project = Project::new(all.iter());
-        let want = project
-            .resolve(1, "Invoice", Namespace::Declaration)
-            .expect("by its `use`");
+        let want = resolve(&project, 1, "Invoice").expect("by its `use`");
         assert_eq!(want.doc, 0);
         for written in [
             "billing::api::Invoice",
@@ -930,7 +930,7 @@ mod tests {
             "package::billing::api::Invoice",
         ] {
             assert_eq!(
-                project.resolve(1, written, Namespace::Declaration).as_ref(),
+                resolve(&project, 1, written).as_ref(),
                 Some(&want),
                 "{written}"
             );
@@ -961,9 +961,9 @@ mod tests {
         let project = Project::new(all.iter());
         // After an alias the namespace's own name isn't in scope, and an
         // imported item has nothing under it.
-        assert_eq!(project.resolve(1, "types::User", Namespace::Declaration), None);
-        assert_eq!(project.resolve(1, "User::User", Namespace::Declaration), None);
-        assert!(project.resolve(1, "t::User", Namespace::Declaration).is_some());
+        assert_eq!(resolve(&project, 1, "types::User"), None);
+        assert_eq!(resolve(&project, 1, "User::User"), None);
+        assert!(resolve(&project, 1, "t::User").is_some());
     }
 
     #[test]

@@ -436,6 +436,20 @@ protocol Chat {
         size.unwrap_or("none").to_string()
     }
 
+    /// A field with the name of something else is still a field.
+    #[test]
+    fn a_field_named_like_a_struct_or_a_primitive_hovers_as_the_field() {
+        let source = "struct User {\n    id: u32\n}\n\nstruct S {\n    User: u32\n    bool: u32\n}\n";
+        for (index, name) in ["User: u32", "bool: u32"].iter().enumerate() {
+            let hover = hover_on(source, source.find(name).unwrap()).expect("a field hovers");
+            let text = hover_text(hover);
+            assert!(text.contains(&format!("field **#{index}** of `S`")), "got: {text}");
+        }
+
+        let source = "struct A {\n    x: u8\n}\n\nenum E {\n    A\n}\n";
+        assert!(hover_on(source, source.rfind('A').unwrap()).is_none());
+    }
+
     /// Of types with the same name, the one the schema that writes it means.
     #[test]
     fn a_size_is_that_of_the_type_a_name_refers_to() {
