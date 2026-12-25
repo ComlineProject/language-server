@@ -83,6 +83,6 @@ fn test_symbol_table() {
     assert!(table
         .get_in("NonExistent", Namespace::SettingsPreset)
         .is_none());
-    assert!(table.at_offset(0).is_none());
+    assert!(table.index_at_offset(0).is_none());
     assert!(table.all_symbols().is_empty());
 }

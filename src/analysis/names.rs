@@ -30,7 +30,7 @@ use comline_core::schema::ir::compiler::bounds::{self, check_bounds, Foreign, St
 use comline_core::schema::ir::compiler::import_resolver::{check_imports, ProjectImports};
 use comline_core::schema::ir::compiler::interpreter::incremental::IncrementalInterpreter;
 use comline_core::schema::ir::compiler::references::{
-    check_references, names_written, Role, Scope, NOT_IN_SCOPE,
+    check_references, named_types, names_written, Role, Scope, NOT_IN_SCOPE,
 };
 use comline_core::schema::ir::context::SchemaContext;
 use comline_core::schema::ir::frozen::unit::FrozenUnit;
@@ -129,6 +129,40 @@ impl<'p, 'a> Names<'p, 'a> {
         }
         units.insert(0, FrozenUnit::Namespace(doc.namespace.join("::")));
         units
+    }
+
+    /// [`Names::units`], with the maximum the settings of the file's own
+    /// package give each string, array and recursion written without one.
+    fn bounded_units(&self, doc: usize) -> Vec<FrozenUnit> {
+        let mut units = self.units(doc);
+        // `std` has no settings of its own: each package compiles it.
+        let settings = self.project.docs[doc]
+            .dependency
+            .and_then(|name| self.project.dependency_settings.get(name))
+            .unwrap_or(&self.project.settings);
+        bounds::apply_default_bounds(&mut units, settings);
+        units
+    }
+
+    /// The schemas the sizes of what `docs[doc]` declares follow from, as a
+    /// build compiles them: its own first, then each that declares a type one
+    /// before it names.
+    pub fn sized_from(&self, doc: usize) -> Vec<Vec<FrozenUnit>> {
+        let docs = &self.project.docs;
+        let mut found = vec![doc];
+        let mut next = 0;
+        while let Some(&doc) = found.get(next) {
+            let scope = self.scope(doc);
+            for written in named_types(&docs[doc].document.0) {
+                let Some(namespace) = scope.reaches(&written.name) else {
+                    continue;
+                };
+                let declared_in = docs.iter().position(|d| d.namespace == namespace);
+                found.extend(declared_in.filter(|other| !found.contains(other)));
+            }
+            next += 1;
+        }
+        found.iter().map(|&doc| self.bounded_units(doc)).collect()
     }
 
     /// What the names in the units of `docs[doc]` mean, as a build looks them
@@ -237,18 +271,12 @@ impl<'p, 'a> Names<'p, 'a> {
         let schema = self.context.schema_contexts[doc].borrow();
         if schema.frozen_schema.borrow().is_none() {
             let here = &self.project.docs[doc];
-            let mut units = self.units(doc);
+            let mut units = self.bounded_units(doc);
             // A chain names a dependency beside the schema, which goes by the
             // name it has there.
             if here.dependency.is_some() {
                 units[0] = FrozenUnit::Namespace(here.namespace[1..].join("::"));
             }
-            // `std` has no settings of its own: each package compiles it.
-            let settings = here
-                .dependency
-                .and_then(|name| self.project.dependency_settings.get(name))
-                .unwrap_or(&self.project.settings);
-            bounds::apply_default_bounds(&mut units, settings);
             *schema.frozen_schema.borrow_mut() = Some(units.clone());
 
             let scope = self.scope(doc);
@@ -341,22 +369,6 @@ impl<'p, 'a> Names<'p, 'a> {
             _ => true,
         });
         errors
-    }
-
-    /// The namespaces `docs[doc]` writes a type path into, for what a hover
-    /// reaches (a full path needs no `use`).
-    pub fn written_namespaces(&self, doc: usize) -> Vec<Vec<String>> {
-        let scope = self.scope(doc);
-        let declarations = &self.project.docs[doc].document.0;
-        let mut found: Vec<Vec<String>> = vec![];
-        for written in comline_core::schema::ir::compiler::references::named_types(declarations) {
-            if let Some(namespace) = scope.reaches(&written.name) {
-                if !found.contains(&namespace) {
-                    found.push(namespace);
-                }
-            }
-        }
-        found
     }
 }
 

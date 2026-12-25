@@ -79,17 +79,12 @@ impl SymbolTable {
         self.symbols.push(symbol);
     }
 
-    /// The declaration whose own name sits under `offset`.
+    /// The declaration whose own name sits under `offset`, as an index.
     ///
     /// How a cursor on a declaration resolves: by position, with no name
     /// lookup to be ambiguous about. Correct even for a collision core has
     /// not rejected, and for one it has - the editor still has to describe
     /// a file it is mid-edit on.
-    pub fn at_offset(&self, offset: usize) -> Option<&Symbol> {
-        self.index_at_offset(offset).map(|i| &self.symbols[i])
-    }
-
-    /// As [`SymbolTable::at_offset`], as an index.
     pub fn index_at_offset(&self, offset: usize) -> Option<usize> {
         self.symbols
             .iter()
@@ -492,20 +487,15 @@ protocol UserService {
         // Each `Test` resolves to the declaration it is part of, by
         // position - no name lookup to be ambiguous about.
         let struct_name = source.find("struct Test").unwrap() + "struct ".len();
-        assert_eq!(
-            table.at_offset(struct_name).unwrap().kind,
-            SymbolKind::STRUCT
-        );
+        let at = |offset| table.by_index(table.index_at_offset(offset)?);
+        assert_eq!(at(struct_name).unwrap().kind, SymbolKind::STRUCT);
 
         let settings_name = source.find("settings Test").unwrap() + "settings ".len();
-        assert_eq!(
-            table.at_offset(settings_name).unwrap().kind,
-            SymbolKind::OBJECT
-        );
+        assert_eq!(at(settings_name).unwrap().kind, SymbolKind::OBJECT);
 
         // Inside the struct body is not any declaration's own name.
         let body = source.find("a: string").unwrap();
-        assert!(table.at_offset(body).is_none());
+        assert!(at(body).is_none());
     }
 
     #[test]
