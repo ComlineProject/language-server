@@ -171,14 +171,13 @@ struct User {
     }
 
     #[test]
-    fn a_word_after_a_character_of_several_bytes_goes_to_its_declaration() {
-        // Its start was looked for a byte at a time, into the middle of the
-        // `—`, which panicked.
+    fn a_word_in_a_comment_goes_nowhere() {
+        // The start of this one was looked for a byte at a time, into the
+        // middle of the `—`, which panicked.
         let source = "// see —User\nstruct User {\n    id: u64\n}\n";
         let uri = Url::parse("file:///test.ids").unwrap();
 
-        let location = scalar(find_definition(source, &uri, Position::new(0, 8)));
-        assert_eq!(location.range.start, Position::new(1, 7));
+        assert!(find_definition(source, &uri, Position::new(0, 8)).is_none());
     }
 
     #[test]

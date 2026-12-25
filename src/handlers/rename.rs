@@ -321,19 +321,67 @@ struct Request {
         );
     }
 
+    /// The name of a field, a variant, a function or an argument is its own,
+    /// also where a declaration is called the same, and a word in a comment or
+    /// a string is no name. A rename there changed the declaration, and left
+    /// what the cursor was on as it was.
+    #[test]
+    fn a_name_that_refers_to_no_declaration_renames_none() {
+        let source = "/// A Message.\n\
+                      struct Message {\n    id: u32\n}\n\
+                      enum Event {\n    Message\n    Join\n}\n\
+                      struct Holder {\n    Message: u32\n    last: Message\n}\n\
+                      error Lost {\n    message = \"no Message\"\n    Message: u32\n}\n\
+                      protocol Chat {\n    function Message(Message: u32) -> Message;\n}\n\
+                      settings Strict {\n    annotations.Message.allowed = true\n}\n";
+        let uri = Url::parse("file:///test.ids").unwrap();
+        // Where the first `Message` from `after` on is.
+        let position = |after: &str| {
+            let from = source.find(after).unwrap();
+            let offset = from + source[from..].find("Message").unwrap();
+            crate::util::offset_to_position(source, offset)
+        };
+        for after in [
+            "/// A",
+            "Event {",
+            "Holder {",
+            "\"no",
+            "\"\n",
+            "function",
+            "(Message",
+            "annotations",
+        ] {
+            let at = position(after);
+            let range = prepare_rename_with_project::<(Url, String)>(source, &uri, at, &[]);
+            assert_eq!(range, None, "after {after:?}");
+            let edit = rename_symbol(source, &uri, at, "Renamed");
+            assert_eq!(edit, None, "after {after:?}");
+        }
+        let edits = vec![
+            ("test.ids".to_string(), 1, 7),
+            ("test.ids".to_string(), 10, 10),
+            ("test.ids".to_string(), 17, 38),
+        ];
+        for after in ["struct Message", "last:", "->"] {
+            let edit = rename_symbol(source, &uri, position(after), "Renamed").unwrap();
+            assert_eq!(edits_by_file(edit), edits, "after {after:?}");
+        }
+    }
+
     #[test]
     fn test_rename_beside_characters_of_several_bytes() {
         // `é` is one character in two bytes, the emoji two in four. A word
-        // right after either used to panic.
+        // right after either used to panic, also this one in a comment, where
+        // there is nothing to rename.
         let source = "// é😀User\nstruct User {\n    u: /* é😀 */ User\n}\n";
         let uri = Url::parse("file:///test.ids").unwrap();
+        let prepare = |at| prepare_rename_with_project::<(Url, String)>(source, &uri, at, &[]);
 
-        let range =
-            prepare_rename_with_project::<(Url, String)>(source, &uri, Position::new(0, 6), &[])
-                .unwrap();
-        assert_eq!((range.start.character, range.end.character), (6, 10));
+        assert_eq!(prepare(Position::new(0, 6)), None);
+        let range = prepare(Position::new(2, 17)).unwrap();
+        assert_eq!((range.start.character, range.end.character), (17, 21));
 
-        let edit = rename_symbol(source, &uri, Position::new(0, 6), "Person").unwrap();
+        let edit = rename_symbol(source, &uri, Position::new(2, 17), "Person").unwrap();
         assert_eq!(
             edits_by_file(edit),
             vec![("test.ids".into(), 1, 7), ("test.ids".into(), 2, 17)]
