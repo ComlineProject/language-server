@@ -329,15 +329,13 @@ fn qualified_item(doc: &ProjectDoc, name: &str, qualifier: &str) -> CompletionIt
     item
 }
 
-/// The `use`/`import` declarations in `source`, each parsed on its own
-/// line, so they're there even while the rest of the file doesn't parse.
+/// The `use`/`import` declarations in `source`, each parsed on its own, so
+/// they're there even while the rest of the file doesn't parse.
 fn uses_in(source: &str, uri: &Url) -> Vec<ResolvedUse> {
     let namespace = imports::namespace_of(uri);
-    source
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with("use ") || line.starts_with("import "))
-        .filter_map(parser::parse_document)
+    let code = code_only(source);
+    imports::use_statements(&code)
+        .filter_map(|(start, end)| parser::parse_document(&code[start..end]))
         .flat_map(|document| imports::resolved_imports(&document, &namespace))
         .collect()
 }

@@ -17,7 +17,10 @@ use comline_core::schema::idl::grammar::{Declaration, Document};
 use comline_core::schema::ir::compiler::import_resolver::{
     use_brings_into_scope, ImportResolver, ResolvedImport,
 };
-use lsp_types::{Position, Range, TextEdit, Url};
+use lsp_types::{Range, TextEdit, Url};
+
+use crate::analysis::modules::in_use_statement;
+use crate::util::{code_only, in_comment_or_string, matching_brace, offset_to_position};
 
 /// One project file the language server knows about - just enough to
 /// resolve a `use` against it. `namespace` is the file's path under its
@@ -175,27 +178,44 @@ pub struct ResolvedSymbol<'a> {
     pub real_name: String,
 }
 
+/// Every `use`/`import` statement in `code` (a file's [`code_only`]), as a byte
+/// range: its line, or as far as the `}` of a list over several. Read off the
+/// text, so they're there mid-edit too, when the file doesn't parse.
+pub fn use_statements(code: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let line_breaks = code.match_indices('\n').map(|(i, _)| i + 1);
+    std::iter::once(0)
+        .chain(line_breaks)
+        .filter(|&start| in_use_statement(code, start))
+        .map(|start| {
+            let line = code[start..].lines().next().unwrap_or_default();
+            let list_end = line
+                .find('{')
+                .and_then(|open| matching_brace(code, start + open));
+            (start, list_end.map_or(start + line.len(), |i| i + 1))
+        })
+}
+
 /// The edit adding `use <path>` to `source`: on the line after the last
 /// `use`/`import`, or at the very top (plus a blank line) when there's none.
-/// Works on the raw text, not the parsed tree, so completion can use it
-/// mid-edit, when the file doesn't parse.
 pub fn add_use_edit(source: &str, path: &str) -> TextEdit {
-    let lines: Vec<&str> = source.lines().collect();
-    let last_use = lines.iter().rposition(|line| {
-        let line = line.trim_start();
-        line.starts_with("use ") || line.starts_with("import ")
-    });
-
-    let (position, new_text) = match last_use {
-        // The last line, with no newline after it to insert behind.
-        Some(i) if i + 1 == lines.len() && !source.ends_with('\n') => (
-            Position::new(i as u32, lines[i].chars().count() as u32),
-            format!("\nuse {path}"),
-        ),
-        Some(i) => (Position::new(i as u32 + 1, 0), format!("use {path}\n")),
-        None => (Position::new(0, 0), format!("use {path}\n\n")),
+    let code = code_only(source);
+    let (offset, new_text) = match use_statements(&code).last() {
+        Some((_, end)) => {
+            let next_line = code[end..]
+                .match_indices('\n')
+                .map(|(i, _)| end + i + 1)
+                // A comment behind it can go over several lines too.
+                .find(|&line| !in_comment_or_string(source, line));
+            match next_line {
+                Some(line) => (line, format!("use {path}\n")),
+                // The last line, with no newline after it to insert behind.
+                None => (source.len(), format!("\nuse {path}")),
+            }
+        }
+        None => (0, format!("use {path}\n\n")),
     };
 
+    let position = offset_to_position(source, offset);
     TextEdit {
         range: Range::new(position, position),
         new_text,
@@ -205,6 +225,7 @@ pub fn add_use_edit(source: &str, path: &str) -> TextEdit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::apply_edit;
 
     fn file(namespace: &[&str]) -> ProjectFile<'static> {
         static URI: std::sync::OnceLock<Url> = std::sync::OnceLock::new();
@@ -362,22 +383,11 @@ mod tests {
         assert!(resolve_symbol("User", &imports, &siblings).is_none());
     }
 
-    fn apply(source: &str, edit: &TextEdit) -> String {
-        let offset =
-            crate::util::position_to_offset(source, edit.range.start).unwrap_or(source.len());
-        format!(
-            "{}{}{}",
-            &source[..offset],
-            edit.new_text,
-            &source[offset..]
-        )
-    }
-
     #[test]
     fn add_use_goes_after_the_last_existing_use() {
         let source = "use a::X\nuse b::Y\n\nstruct S {\n    m: Z\n}\n";
         assert_eq!(
-            apply(source, &add_use_edit(source, "types::Z")),
+            apply_edit(source, &add_use_edit(source, "types::Z")),
             "use a::X\nuse b::Y\nuse types::Z\n\nstruct S {\n    m: Z\n}\n"
         );
     }
@@ -386,7 +396,7 @@ mod tests {
     fn add_use_goes_at_the_top_when_there_is_none() {
         let source = "struct S {\n    m: Z\n}\n";
         assert_eq!(
-            apply(source, &add_use_edit(source, "types::Z")),
+            apply_edit(source, &add_use_edit(source, "types::Z")),
             "use types::Z\n\nstruct S {\n    m: Z\n}\n"
         );
     }
@@ -395,8 +405,38 @@ mod tests {
     fn add_use_after_a_final_use_line_with_no_newline() {
         let source = "use a::X";
         assert_eq!(
-            apply(source, &add_use_edit(source, "types::Z")),
+            apply_edit(source, &add_use_edit(source, "types::Z")),
             "use a::X\nuse types::Z"
+        );
+    }
+
+    #[test]
+    fn add_use_goes_after_a_list_over_several_lines() {
+        // It went on the line after the `use a::{`, inside the list.
+        let source = "use a::{\n    X, // }\n    Y,\n} // both\n\nstruct S {\n    m: Z\n}\n";
+        assert_eq!(
+            apply_edit(source, &add_use_edit(source, "types::Z")),
+            "use a::{\n    X, // }\n    Y,\n} // both\nuse types::Z\n\nstruct S {\n    m: Z\n}\n"
+        );
+        // A list without its `}` yet: only its first line is the statement.
+        let source = "use a::{X\n\nstruct S {\n    m: Z\n}\n";
+        assert_eq!(
+            apply_edit(source, &add_use_edit(source, "types::Z")),
+            "use a::{X\nuse types::Z\n\nstruct S {\n    m: Z\n}\n"
+        );
+    }
+
+    #[test]
+    fn add_use_never_goes_into_a_comment() {
+        let source = "/*\nuse old::X\nuse old::Y\n*/\nstruct S {\n    m: Z\n}\n";
+        assert_eq!(
+            apply_edit(source, &add_use_edit(source, "types::Z")),
+            format!("use types::Z\n\n{source}")
+        );
+        let source = "use a::X /* the\n   X */\nstruct S {\n    m: Z\n}\n";
+        assert_eq!(
+            apply_edit(source, &add_use_edit(source, "types::Z")),
+            "use a::X /* the\n   X */\nuse types::Z\nstruct S {\n    m: Z\n}\n"
         );
     }
 }
