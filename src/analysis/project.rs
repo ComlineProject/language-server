@@ -228,10 +228,9 @@ impl<'a> Project<'a> {
                         );
                         own_frozen = frozen.complete && frozen.units.is_some();
                         project.config = frozen.units;
-                        match source::resolve_cross_package_settings(input.text, &inputs) {
-                            Some(Ok(dict)) => project.settings = dict,
-                            Some(Err(message)) => project.settings_error = Some(message),
-                            None => project.settings = source::declared_settings(input.text),
+                        match source::manifest_settings(input.text, &inputs) {
+                            Ok(settings) => project.settings = settings,
+                            Err(message) => project.settings_error = Some(message),
                         }
                     }
                 }
