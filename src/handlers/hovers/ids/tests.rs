@@ -1060,8 +1060,8 @@ protocol Chat {
         // which this now fixes (`f.dependency().is_none()`). Whichever
         // manifest it reads, it must never crash: the dependency's own
         // manifest here has a `settings` value that's itself a cross-package
-        // reference (`declared_settings` used to panic on that shape with no
-        // override available, before being made to recognize and skip it).
+        // reference (core used to panic on that shape with no override
+        // available, and refuses it now).
         use crate::analysis::source::SourceFile;
 
         let source = "settings {\n    max_depth = 2\n}\n";
