@@ -148,23 +148,10 @@ impl<'a> Project<'a> {
         Self::build(std::iter::once(active).chain(other_files.iter().map(Input::of)))
     }
 
-    /// Like [`Project::new`], from schemas the caller already parsed.
-    pub fn from_parsed(files: impl IntoIterator<Item = (&'a Url, &'a str, Arc<Document>)>) -> Self {
-        let docs = files
-            .into_iter()
-            .map(|(uri, source, document)| {
-                ProjectDoc::new(uri, source, document, imports::namespace_of(uri), None)
-            })
-            .collect();
-
-        Self::empty(docs)
-    }
-
-    /// `docs` and nothing else: no manifest, so no dependencies, settings or
-    /// wire entries.
-    fn empty(docs: Vec<ProjectDoc<'a>>) -> Self {
+    /// A project of no files.
+    fn empty() -> Self {
         Self {
-            docs,
+            docs: vec![],
             unparsed: vec![],
             has_manifest: false,
             name: String::new(),
@@ -190,7 +177,7 @@ impl<'a> Project<'a> {
         // happens to fall relative to them.
         let inputs: Vec<Input<'a>> = inputs.collect();
 
-        let mut project = Self::empty(vec![]);
+        let mut project = Self::empty();
         // What the guarantee check needs of the manifests, noted as they pass.
         let mut own_frozen = false;
         // Each dependency manifest: its name, whether it froze whole, and

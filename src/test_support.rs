@@ -4,7 +4,9 @@
 
 use std::path::Path;
 
-use lsp_types::{CompletionItem, Hover, HoverContents, MarkedString, Position, TextEdit, Url};
+use lsp_types::{
+    CompletionItem, Diagnostic, Hover, HoverContents, MarkedString, Position, TextEdit, Url,
+};
 
 use crate::util::position_to_offset;
 
@@ -15,12 +17,39 @@ pub fn test_uri() -> Url {
 
 /// The hover at `line`:`character` of `source`, a file on its own.
 pub fn hover_at(source: &str, line: u32, character: u32) -> Option<Hover> {
-    crate::handlers::hovers::ids::get_hover_info(source, &test_uri(), Position::new(line, character))
+    crate::handlers::hovers::ids::get_hover_info_with_project::<(Url, String)>(
+        source,
+        &test_uri(),
+        Position::new(line, character),
+        &[],
+    )
 }
 
 /// The completions at `line`:`character` of `source`, a file on its own.
 pub fn completions_at(source: &str, line: u32, character: u32) -> Vec<CompletionItem> {
-    crate::handlers::completion::get_completions(source, &test_uri(), Position::new(line, character))
+    crate::handlers::completion::get_completions_with_project::<(Url, String)>(
+        source,
+        &test_uri(),
+        Position::new(line, character),
+        &[],
+    )
+}
+
+/// The diagnostics of `source`, a schema on its own, which has to parse.
+pub fn diagnostics_in(source: &str) -> Vec<Diagnostic> {
+    let files = [(test_uri(), source.to_string())];
+    let project = crate::analysis::project::Project::new(&files);
+    assert_eq!(project.docs.len(), 1, "doesn't parse: {source}");
+    project_diagnostics(&project, 0)
+}
+
+/// The diagnostics of `project.docs[doc]`.
+pub fn project_diagnostics(
+    project: &crate::analysis::project::Project,
+    doc: usize,
+) -> Vec<Diagnostic> {
+    let names = crate::analysis::names::Names::of(project);
+    crate::analysis::diagnostics::project_diagnostics_with(project, &names, doc)
 }
 
 /// Each block of a hover's text, in order; it must be an array of them.

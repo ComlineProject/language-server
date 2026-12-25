@@ -6,16 +6,6 @@ use crate::util::{byte_range_to_lsp_range, is_identifier, position_to_offset, wo
 use lsp_types::{Position, Range, TextEdit, Url, WorkspaceEdit};
 use std::collections::HashMap;
 
-/// Rename a symbol at a position to a new name, considering only this file.
-pub fn rename_symbol(
-    source: &str,
-    uri: &Url,
-    position: Position,
-    new_name: &str,
-) -> Option<WorkspaceEdit> {
-    rename_symbol_with_project::<(Url, String)>(source, uri, position, new_name, &[])
-}
-
 /// Rename the symbol at a position across this file and `other_files`
 /// (every other file in the project, as `(uri, source)` pairs): its
 /// declaration, every use of it written under its own name, and its name in
@@ -102,6 +92,16 @@ fn renameable_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rename in a file on its own.
+    fn rename_symbol(
+        source: &str,
+        uri: &Url,
+        position: Position,
+        new_name: &str,
+    ) -> Option<WorkspaceEdit> {
+        rename_symbol_with_project::<(Url, String)>(source, uri, position, new_name, &[])
+    }
 
     #[test]
     fn renaming_a_struct_leaves_a_same_named_settings_preset_alone() {

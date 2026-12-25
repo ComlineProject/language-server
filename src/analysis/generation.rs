@@ -460,8 +460,8 @@ pub fn summary(language: &str, version: &str) -> Option<String> {
 mod tests {
     use lsp_types::Url;
 
-    use crate::analysis::diagnostics::project_diagnostics;
     use crate::analysis::project::Project;
+    use crate::test_support::project_diagnostics;
 
     /// The generation diagnostics of the package's `files` (a manifest is
     /// added, declaring `languages`) for the one named `shown`.

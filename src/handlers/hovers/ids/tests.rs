@@ -1,6 +1,12 @@
 use super::*;
-    use crate::test_support::{hover_at, hover_text, test_uri};
+    use crate::test_support::{hover_at, hover_text};
     use crate::util::offset_to_position;
+
+    /// The hover at byte `offset` of `source`.
+    fn hover_on(source: &str, offset: usize) -> Option<Hover> {
+        let position = offset_to_position(source, offset);
+        hover_at(source, position.line, position.character)
+    }
 
     #[test]
     fn test_hover_on_struct() {
@@ -71,14 +77,12 @@ struct User {
     fn a_bounded_field_shows_its_maximum_as_written() {
         let source =
             "struct Order {\n    sku: char[8]\n    note: char[max 280]\n    tags: u32[max 10]\n}\n";
-        let uri = test_uri();
         for (line, written) in [
             (1, "sku: char[8]"),
             (2, "note: char[max 280]"),
             (3, "tags: u32[max 10]"),
         ] {
-            let hover =
-                get_hover_info(source, &uri, Position::new(line, 6)).expect("hover should resolve");
+            let hover = hover_at(source, line, 6).expect("hover should resolve");
             let text = hover_text(hover);
             assert!(text.contains(written), "got: {text}");
         }
@@ -173,10 +177,8 @@ struct User {
         // annotation - must not come back as "not a recognised annotation"
         // (or any hover at all).
         let source = "//@settings = Test\nstruct Greeting {\n    test: bool\n}\n";
-        let uri = test_uri();
-        let position = Position::new(0, 4);
 
-        assert!(get_hover_info(source, &uri, position).is_none());
+        assert!(hover_at(source, 0, 4).is_none());
     }
 
     #[test]
@@ -188,10 +190,8 @@ struct User {
         // or interfere with the real `Greeting` declaration below it.
         let source =
             "/*\nerror Test {\n    message = \"\"\n}\n*/\nstruct Greeting {\n    name: string\n}\n";
-        let uri = test_uri();
-        let position = Position::new(5, 10); // "Greeting"
 
-        let hover = get_hover_info(source, &uri, position).expect("hover should resolve");
+        let hover = hover_at(source, 5, 10).expect("hover should resolve"); // "Greeting"
         let text = hover_text(hover);
         assert!(text.contains("struct Greeting"), "got: {text}");
     }
@@ -275,11 +275,9 @@ struct User {
         // The reported bug: hovering `struct Test` showed the tooltip for
         // `settings Test`, because the symbol table was keyed by name and
         // the settings block was declared last.
-        let uri = test_uri();
         let offset = SHARED_NAME.find("struct Test").unwrap() + "struct ".len();
-        let position = offset_to_position(SHARED_NAME, offset);
 
-        let hover = get_hover_info(SHARED_NAME, &uri, position).expect("hover should resolve");
+        let hover = hover_on(SHARED_NAME, offset).expect("hover should resolve");
         let text = hover_text(hover);
         assert!(text.contains("struct"), "got: {text}");
         assert!(
@@ -290,11 +288,9 @@ struct User {
 
     #[test]
     fn hover_on_a_settings_preset_still_shows_the_settings_block() {
-        let uri = test_uri();
         let offset = SHARED_NAME.find("settings Test").unwrap() + "settings ".len();
-        let position = offset_to_position(SHARED_NAME, offset);
 
-        let hover = get_hover_info(SHARED_NAME, &uri, position).expect("hover should resolve");
+        let hover = hover_on(SHARED_NAME, offset).expect("hover should resolve");
         let text = hover_text(hover);
         assert!(text.contains("validators.allowed"), "got: {text}");
     }
@@ -304,11 +300,9 @@ struct User {
         let source = "struct Test {\n    a: string\n}\n\n\
                       settings Test {\n    validators.allowed = true\n}\n\n\
                       struct Holder {\n    t: Test\n}\n";
-        let uri = test_uri();
         let offset = source.find("t: Test").unwrap() + "t: ".len();
-        let position = offset_to_position(source, offset);
 
-        let hover = get_hover_info(source, &uri, position).expect("hover should resolve");
+        let hover = hover_on(source, offset).expect("hover should resolve");
         let text = hover_text(hover);
         assert!(text.contains("struct"), "got: {text}");
         assert!(!text.contains("validators.allowed"), "got: {text}");
@@ -446,9 +440,8 @@ protocol Chat {
     /// An enum is sized in each format by itself; a `const` by its type.
     #[test]
     fn an_enum_and_a_constant_show_their_sizes() {
-        let uri = test_uri();
         let hover = |source: &str, line, character| {
-            get_hover_info(source, &uri, Position::new(line, character))
+            hover_at(source, line, character)
                 .map(hover_text)
                 .unwrap_or_default()
         };
@@ -935,11 +928,9 @@ protocol Chat {
     #[test]
     fn hover_on_a_validator_reference_shows_its_parameters() {
         let source = "validator StringBounds for string {\n    min: u32\n    max: u32\n}\n\nstruct S {\n    @validators = [StringBounds(min=3, max=10)]\n    name: string\n}\n";
-        let uri = test_uri();
         let offset = source.rfind("StringBounds").unwrap();
-        let position = crate::util::offset_to_position(source, offset);
 
-        let hover = get_hover_info(source, &uri, position).expect("hover should resolve");
+        let hover = hover_on(source, offset).expect("hover should resolve");
         let text = hover_text(hover);
         assert!(
             text.contains("validator StringBounds(min: u32, max: u32)"),
@@ -951,11 +942,9 @@ protocol Chat {
     #[test]
     fn hover_on_an_error_reference_shows_its_fields() {
         let source = "error NotFound {\n    message = \"missing\"\n    id: u64\n}\n\nprotocol P {\n    function f() ! NotFound;\n}\n";
-        let uri = test_uri();
         let offset = source.rfind("NotFound").unwrap();
-        let position = crate::util::offset_to_position(source, offset);
 
-        let hover = get_hover_info(source, &uri, position).expect("hover should resolve");
+        let hover = hover_on(source, offset).expect("hover should resolve");
         let text = hover_text(hover);
         assert!(text.contains("error NotFound"), "got: {text}");
         assert!(text.contains("id: u64"), "got: {text}");
@@ -965,11 +954,9 @@ protocol Chat {
     #[test]
     fn hover_on_a_settings_declaration_shows_its_entries() {
         let source = "settings AAA {\n    k = true\n}\n";
-        let uri = test_uri();
         let offset = source.find("AAA").unwrap();
-        let position = crate::util::offset_to_position(source, offset);
 
-        let hover = get_hover_info(source, &uri, position).expect("hover should resolve");
+        let hover = hover_on(source, offset).expect("hover should resolve");
         let text = hover_text(hover);
         assert!(text.contains("settings AAA"), "got: {text}");
         assert!(text.contains("k = true"), "got: {text}");
@@ -981,11 +968,9 @@ protocol Chat {
         // symbol under, so the old symbol-table-only path returned no
         // hover at all here.
         let source = "settings {\n    k = true\n}\n";
-        let uri = test_uri();
         let offset = source.find("settings").unwrap();
-        let position = crate::util::offset_to_position(source, offset);
 
-        let hover = get_hover_info(source, &uri, position).expect("hover should resolve");
+        let hover = hover_on(source, offset).expect("hover should resolve");
         let text = hover_text(hover);
         assert!(text.contains("k = true"), "got: {text}");
         assert!(text.contains("recognized keys"), "got: {text}");
@@ -994,11 +979,9 @@ protocol Chat {
     #[test]
     fn hover_on_a_settings_entry_shows_the_catalog_doc_and_its_raw_value() {
         let source = "settings {\n    validators.allowed = false\n}\n";
-        let uri = test_uri();
         let offset = source.find("allowed").unwrap();
-        let position = crate::util::offset_to_position(source, offset);
 
-        let hover = get_hover_info(source, &uri, position).expect("hover should resolve");
+        let hover = hover_on(source, offset).expect("hover should resolve");
         let text = hover_text(hover);
         assert!(text.contains("validators.allowed = false"), "got: {text}");
         assert!(text.contains("permitted"), "got: {text}");
@@ -1011,11 +994,9 @@ protocol Chat {
         // recognizes still gets raw + effective, just no catalog doc —
         // the catalog section should be conditional, not always-on noise.
         let source = "settings {\n    timeout_ms = 500\n}\n";
-        let uri = test_uri();
         let offset = source.find("timeout_ms").unwrap();
-        let position = crate::util::offset_to_position(source, offset);
 
-        let hover = get_hover_info(source, &uri, position).expect("hover should resolve");
+        let hover = hover_on(source, offset).expect("hover should resolve");
         let text = hover_text(hover);
         assert!(text.contains("timeout_ms = 500"), "got: {text}");
         assert!(text.contains("effective"), "got: {text}");

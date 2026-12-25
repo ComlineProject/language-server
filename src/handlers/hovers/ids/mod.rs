@@ -34,11 +34,6 @@ use comline_core::settings::effective::{
 use lsp_types::{Hover, HoverContents, MarkedString, Position, Url};
 
 
-/// Get hover information at a position, considering only this file.
-pub fn get_hover_info(source: &str, uri: &Url, position: Position) -> Option<Hover> {
-    get_hover_info_with_project::<(Url, String)>(source, uri, position, &[])
-}
-
 /// Get hover information at a position, also searching `other_files` (every
 /// other file in the project, as `(uri, source)` pairs) for a struct/enum/
 /// protocol/const the hovered word might name if it isn't declared in this

@@ -235,24 +235,6 @@ fn frozen_units(
     units
 }
 
-/// Semantic diagnostics from `comline-core`'s validation pass — undefined type
-/// references, duplicate declarations, and the like: the same checks
-/// `comline build` runs. Call only on a document that parsed cleanly.
-pub fn validation_diagnostics(source: &str, document: &Document) -> Vec<Diagnostic> {
-    let uri = Url::parse("file:///schema.ids").expect("static URL");
-    let units = frozen_units(document, vec![], &[]);
-    validation_diagnostics_with(
-        source,
-        document,
-        &units,
-        &units,
-        vec![],
-        &crate::analysis::source::base_settings(),
-        &uri,
-        &validation::NoImports,
-    )
-}
-
 /// What core's validation asks about names a file imports - an imported
 /// validator's `for` targets and properties, what an imported `type` alias
 /// stands for, whether an imported type carries any data -
@@ -405,24 +387,21 @@ impl DeclaredData<'_, '_> {
     }
 }
 
-/// [`validation_diagnostics`], with `extra` imports appended to the file's
-/// own units first - the ones core can't see from this file alone (see
-/// `analysis::import_check`) - `package_settings`, the package-level
-/// settings dict (empty when there's no manifest in view) checked alongside
-/// core's own validation - and `uri`, this document's own URI, needed to
-/// build a same-file `related_information` location for a two-site error
-/// (see the `secondary`-span handling below), and `namespace`, this
-/// schema's own module path - core names a declaration by it (`error
-/// 'test::main::Test'`), and without it the editor would say `'Test'` where
-/// `comline build` says the qualified form.
+/// Semantic diagnostics from `comline-core`'s validation pass — undefined type
+/// references, duplicate declarations, and the like: the same checks
+/// `comline build` runs, on a document that parsed cleanly.
 ///
 /// `units` are what validation reads. `written` is what the schema's author
 /// wrote, for settings enforcement: the package's own wire choices are its
 /// choices, not the schema's, so the envelope it freezes in is not in it
 /// (core keeps the same two). `bounds` are the build's "no value without a
 /// maximum" errors (`bounds::check_bounded`), which are not validation's.
+/// `package_settings` are the package-level settings (empty when there's no
+/// manifest in view), and `uri` is this document's own, for the same-file
+/// `related_information` of a two-site error (see the `secondary`-span
+/// handling below).
 #[allow(clippy::too_many_arguments)]
-fn validation_diagnostics_with(
+fn validation_diagnostics(
     source: &str,
     document: &Document,
     units: &[FrozenUnit],
@@ -592,41 +571,13 @@ fn validation_diagnostics_with(
         .collect()
 }
 
-/// Parse-error + validation diagnostics for `source` on its own. Validation
-/// is skipped while the tree is malformed (parse errors present).
-pub fn all_diagnostics(
-    source: &str,
-    errors: &[rust_sitter::errors::ParseError],
-    document: Option<&Document>,
-) -> Vec<Diagnostic> {
-    let mut diagnostics = generate_diagnostics(source, errors);
-    if errors.is_empty() {
-        if let Some(doc) = document {
-            // A project of one: no siblings, but `use` forms core can't
-            // expand alone still aren't reported as unknown types.
-            let uri = Url::parse("file:///schema.ids").expect("static URL");
-            let project = Project::from_parsed([(
-                &uri,
-                source,
-                std::sync::Arc::new(Document(doc.0.clone())),
-            )]);
-            diagnostics.extend(project_diagnostics(&project, 0));
-        }
-    }
-    diagnostics
-}
-
 /// Validation diagnostics for `project.docs[doc]` (a file that parsed
 /// cleanly), using what the package's other files reveal: core's own checks,
 /// told about the imports it can't see from one file, plus a
 /// missing-import error - in place of core's bare "Unknown type" - where a
 /// type declared in another file of the package is used without a `use`.
-pub fn project_diagnostics(project: &Project, doc: usize) -> Vec<Diagnostic> {
-    project_diagnostics_with(project, &Names::of(project), doc)
-}
-
-/// [`project_diagnostics`], with the project's [`Names`] already built: what
-/// asking for every file of a package shares.
+///
+/// `names` are the project's: asking for every file of a package shares them.
 pub fn project_diagnostics_with<'a>(
     project: &Project<'a>,
     names: &Names<'_, 'a>,
@@ -646,7 +597,7 @@ pub fn project_diagnostics_with<'a>(
         stand_ins: check.stand_ins,
     };
     let judged = judged_units(project, names, doc, &units);
-    let mut diagnostics = validation_diagnostics_with(
+    let mut diagnostics = validation_diagnostics(
         here.source,
         &here.document,
         &judged.units,
@@ -1239,8 +1190,9 @@ fn parse_diagnostic(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lsp_types::NumberOrString;
     use crate::parser;
+    use crate::test_support::{diagnostics_in, project_diagnostics};
+    use lsp_types::NumberOrString;
 
     #[test]
     fn test_generate_diagnostics_for_errors() {
@@ -1271,14 +1223,9 @@ struct User {
         assert!(diagnostics.is_empty());
     }
 
-    fn diags(source: &str) -> Vec<Diagnostic> {
-        let result = parser::parse(source).unwrap();
-        all_diagnostics(source, &result.errors, result.document.as_ref())
-    }
-
     #[test]
     fn validation_flags_an_undefined_type_reference() {
-        let d = diags("struct Order {\n    buyer: Customer\n}\n");
+        let d = diagnostics_in("struct Order {\n    buyer: Customer\n}\n");
         assert!(
             d.iter()
                 .any(|x| x.message.to_lowercase().contains("customer")),
@@ -1288,7 +1235,8 @@ struct User {
 
     #[test]
     fn validation_flags_a_duplicate_declaration() {
-        let d = diags("struct User {\n    a: string\n}\nstruct User {\n    b: string\n}\n");
+        let d =
+            diagnostics_in("struct User {\n    a: string\n}\nstruct User {\n    b: string\n}\n");
         assert!(
             d.iter()
                 .any(|x| x.message.to_lowercase().contains("duplicate")),
@@ -1312,7 +1260,7 @@ struct User {
     #[test]
     fn a_validator_that_checks_nothing_warns_at_its_name() {
         let source = "validator Positive for u8 {\n    floor: u8 = 0\n}\n";
-        let d = diags(source);
+        let d = diagnostics_in(source);
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(d[0].severity, Some(DiagnosticSeverity::WARNING));
         assert!(
@@ -1326,7 +1274,7 @@ struct User {
     #[test]
     fn an_empty_validate_block_warns_at_the_block() {
         let source = "validator Positive for u8 {\n    validate {\n    }\n}\n";
-        let d = diags(source);
+        let d = diagnostics_in(source);
         let warning = d
             .iter()
             .find(|x| x.severity == Some(DiagnosticSeverity::WARNING))
@@ -1344,20 +1292,20 @@ struct User {
     #[test]
     fn a_placeholder_in_a_plain_message_warns_at_the_message() {
         let source = "validator NonEmpty for string {\n    validate {\n        assert(value.length > 0, \"{value.name} is empty\")\n    }\n}\n";
-        let d = diags(source);
+        let d = diagnostics_in(source);
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(
             d[0].code,
             Some(NumberOrString::String(MESSAGE_NOT_INTERPOLATED.into()))
         );
         assert_eq!(covered(source, &d[0]), "\"{value.name} is empty\"");
-        assert!(diags(&source.replace(", \"{", ", f\"{")).is_empty());
+        assert!(diagnostics_in(&source.replace(", \"{", ", f\"{")).is_empty());
     }
 
     #[test]
     fn an_unused_validator_property_warns_at_the_property() {
         let source = "validator Bounds for u32 {\n    min: u32 = 0\n    max: u32 = 9\n    validate {\n        assert(value >= params.min, \"low\")\n    }\n}\n";
-        let d = diags(source);
+        let d = diagnostics_in(source);
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(d[0].severity, Some(DiagnosticSeverity::WARNING));
         assert_eq!(covered(source, &d[0]), "max: u32 = 9");
@@ -1367,7 +1315,7 @@ struct User {
     fn a_bad_reference_in_validate_is_shown_at_the_validators_name() {
         // It had no span, so the editor put it at the top of the file.
         let source = "struct S {\n    a: u8\n}\n\nvalidator Short for string {\n    validate {\n        assert(value.length <= params.mx, \"long\")\n    }\n}\n";
-        let d = diags(source);
+        let d = diagnostics_in(source);
         let e = d
             .iter()
             .find(|x| x.message.contains("params.mx"))
@@ -1377,19 +1325,8 @@ struct User {
 
     #[test]
     fn a_well_formed_schema_has_no_diagnostics() {
-        let d = diags("struct Item {\n    id: u64\n}\n\nstruct Cart {\n    items: Item[]\n}\n");
+        let d = diagnostics_in("struct Item {\n    id: u64\n}\n\nstruct Cart {\n    items: Item[]\n}\n");
         assert!(d.is_empty(), "expected no diagnostics, got {d:?}");
-    }
-
-    #[test]
-    fn validation_is_skipped_while_the_tree_is_malformed() {
-        // A parse error is present, so validation must not run (no panic, no
-        // spurious semantic errors) — only the parse diagnostic.
-        let source = "struct User {\n    name string\n}\n";
-        let result = parser::parse(source).unwrap();
-        assert!(!result.errors.is_empty());
-        let d = all_diagnostics(source, &result.errors, result.document.as_ref());
-        assert!(!d.is_empty());
     }
 
     // Message-wording cases below, from least to most nested. The actual
@@ -1530,7 +1467,7 @@ struct User {
     }
 
     fn messages(source: &str) -> Vec<String> {
-        diags(source).into_iter().map(|d| d.message).collect()
+        diagnostics_in(source).into_iter().map(|d| d.message).collect()
     }
 
     #[test]
@@ -1584,7 +1521,7 @@ struct User {
         // actually reach the editor, not just that `comline-core`'s
         // `Diagnostic.secondary` field is populated correctly.
         let source = "validator StringBounds for string {\n    min_chars: u32\n    max_chars: u32\n}\n\nstruct Message {\n    @validators = [StringBounds(min_chars=3, max_chars=10)]\n    message: string\n}\n\nsettings {\n    validators.allowed = Tru\n}\n";
-        let d = diags(source);
+        let d = diagnostics_in(source);
 
         let errors: Vec<_> = d
             .iter()
@@ -1637,7 +1574,7 @@ struct User {
         // usage must stay exactly as it was before this change - one error,
         // at the usage site, no secondary `HINT` diagnostic.
         let source = "validator StringBounds for string {\n    min_chars: u32\n    max_chars: u32\n    validate {\n        assert(value.length >= params.min_chars and value.length <= params.max_chars, \"x\")\n    }\n}\n\nstruct Message {\n    @validators = [StringBounds(min_chars=3, max_chars=10)]\n    message: string\n}\n\nsettings {\n    validators.allowed = false\n}\n";
-        let d = diags(source);
+        let d = diagnostics_in(source);
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(d[0].severity, Some(DiagnosticSeverity::ERROR));
         assert_eq!(
@@ -1672,7 +1609,7 @@ struct User {
                 "more than once",
             ),
         ] {
-            let d = diags(source);
+            let d = diagnostics_in(source);
             let found = d
                 .iter()
                 .find(|x| x.code == Some(NumberOrString::String(code.to_string())))
@@ -1693,7 +1630,7 @@ struct User {
         let source = "error NotFound {\n    message = \"gone\"\n}\n\
                       error Denied {\n    message = \"no\"\n}\n\
                       protocol P {\n    function get(u64) -> string ! Denied, NotFound;\n}\n";
-        assert!(diags(source).is_empty(), "{:?}", diags(source));
+        assert!(diagnostics_in(source).is_empty(), "{:?}", diagnostics_in(source));
     }
 
     #[test]
@@ -1704,7 +1641,7 @@ struct User {
         // diagnostic, not just that `comline-core`'s own `Severity::Warning`
         // is correct in isolation.
         let source = "@deprecated = \"use NewAuthor instead\"\nstruct Author {\n    name: string\n}\n\nstruct Post {\n    author: Author\n}\n";
-        let d = diags(source);
+        let d = diagnostics_in(source);
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(
             d[0].severity,
@@ -1732,14 +1669,14 @@ struct User {
     #[test]
     fn settings_allow_suppresses_the_deprecation_warning_entirely() {
         let source = "@deprecated\nstruct Author {\n    name: string\n}\n\nstruct Post {\n    author: Author\n}\n\nsettings {\n    diagnostics.\"validation::deprecated-type-usage\".level = \"allow\"\n}\n";
-        let d = diags(source);
+        let d = diagnostics_in(source);
         assert!(d.is_empty(), "{d:?}");
     }
 
     #[test]
     fn settings_error_escalates_the_deprecation_warning_to_a_real_lsp_error() {
         let source = "@deprecated\nstruct Author {\n    name: string\n}\n\nstruct Post {\n    author: Author\n}\n\nsettings {\n    diagnostics.\"validation::deprecated-type-usage\".level = \"error\"\n}\n";
-        let d = diags(source);
+        let d = diagnostics_in(source);
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(d[0].severity, Some(DiagnosticSeverity::ERROR), "{:?}", d[0]);
         assert_eq!(
@@ -1870,7 +1807,7 @@ struct User {
     #[test]
     fn an_array_of_a_local_dataless_type_is_an_error() {
         let source = "struct Empty {}\n\nstruct Batch {\n    items: Empty[]\n}\n";
-        let d = diags(source);
+        let d = diagnostics_in(source);
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!(d[0].severity, Some(DiagnosticSeverity::ERROR));
         assert_eq!(
@@ -1882,7 +1819,7 @@ struct User {
                 .starts_with("an array of `Empty` carries only its length"),
             "{d:?}"
         );
-        assert!(diags(&source.replace("{}", "{\n    n: u8\n}")).is_empty());
+        assert!(diagnostics_in(&source.replace("{}", "{\n    n: u8\n}")).is_empty());
     }
 
     /// The same for a type another file declares: the editor asks that file,
@@ -2296,8 +2233,7 @@ struct User {
 
     #[test]
     fn no_manifest_means_no_package_settings_to_enforce() {
-        // Mirrors `all_diagnostics`'s "project of one" path - no config.idp
-        // in view, so nothing can forbid anything.
+        // No config.idp in view, so nothing can forbid anything.
         let found = project_messages(&[("file:///pkg/src/chat.ids", TYPES.1)]);
         assert!(found.is_empty(), "{found:?}");
     }
@@ -2310,8 +2246,8 @@ struct User {
 #[cfg(test)]
 mod duplicate_declaration_tests {
     use super::*;
+    use crate::test_support::{diagnostics_in, project_diagnostics};
     use lsp_types::NumberOrString;
-    use crate::parser;
 
     /// The screenshot's file: a struct, an error and a settings preset all
     /// called `Test`.
@@ -2319,11 +2255,6 @@ mod duplicate_declaration_tests {
                                error Test {\n    message = \"\"\n}\n\n\
                                /// Restricting some stuff\n\
                                settings Test {\n    validators.allowed = true\n}\n";
-
-    fn diagnostics(source: &str) -> Vec<Diagnostic> {
-        let r = parser::parse(source).unwrap();
-        all_diagnostics(source, &r.errors, r.document.as_ref())
-    }
 
     /// The range `source` quotes for an LSP range.
     fn quoted<'a>(source: &'a str, range: &lsp_types::Range) -> &'a str {
@@ -2334,7 +2265,7 @@ mod duplicate_declaration_tests {
 
     #[test]
     fn both_colliding_names_are_underlined_and_nothing_else() {
-        let found = diagnostics(THREE_TESTS);
+        let found = diagnostics_in(THREE_TESTS);
         assert_eq!(found.len(), 2, "one error, one linked hint: {found:?}");
 
         let error = found
@@ -2383,7 +2314,7 @@ mod duplicate_declaration_tests {
     /// third `Test` in the file is not part of the collision.
     #[test]
     fn the_settings_preset_is_left_alone() {
-        for d in diagnostics(THREE_TESTS) {
+        for d in diagnostics_in(THREE_TESTS) {
             assert!(
                 d.range.start.line < 9,
                 "the settings block was flagged: {d:?}"
@@ -2393,15 +2324,14 @@ mod duplicate_declaration_tests {
 
     #[test]
     fn the_message_names_the_kinds() {
-        let found = diagnostics(THREE_TESTS);
+        let found = diagnostics_in(THREE_TESTS);
         let error = found
             .iter()
             .find(|d| d.severity == Some(DiagnosticSeverity::ERROR))
             .unwrap();
-        // Qualified by the schema's own namespace, which here is the
-        // `schema.ids` the project-of-one path names the file.
+        // Qualified by the schema's own namespace: it's a `test.ids`.
         assert!(
-            error.message.contains("error 'schema::Test'"),
+            error.message.contains("error 'test::Test'"),
             "{}",
             error.message
         );
@@ -2412,7 +2342,7 @@ mod duplicate_declaration_tests {
         );
         assert_eq!(
             error.related_information.as_ref().unwrap()[0].message,
-            "struct 'schema::Test' declared here",
+            "struct 'test::Test' declared here",
         );
     }
 
@@ -2422,7 +2352,7 @@ mod duplicate_declaration_tests {
     fn a_duplicate_settings_block_underlines_both_names() {
         let source = "settings Strict {\n    validators.allowed = true\n}\n\n\
                       settings Strict {\n    validators.allowed = false\n}\n";
-        let found = diagnostics(source);
+        let found = diagnostics_in(source);
         let error = found
             .iter()
             .find(|d| d.code == Some(NumberOrString::String(DUPLICATE_BLOCK.to_string())))
@@ -2465,8 +2395,9 @@ mod duplicate_declaration_tests {
 #[cfg(test)]
 mod reserved_schema_name_tests {
     use super::*;
-    use lsp_types::NumberOrString;
     use crate::analysis::source::SourceFile;
+    use crate::test_support::project_diagnostics;
+    use lsp_types::NumberOrString;
 
     fn diagnostics_for(path: &str) -> Vec<Diagnostic> {
         let uri = Url::parse(path).unwrap();
@@ -2529,6 +2460,7 @@ mod reserved_schema_name_tests {
 #[cfg(test)]
 mod edition_tests {
     use super::*;
+    use crate::test_support::project_diagnostics;
     use lsp_types::NumberOrString;
 
     fn covered<'s>(source: &'s str, d: &Diagnostic) -> &'s str {
@@ -2849,8 +2781,9 @@ mod chain_tests {
 #[cfg(test)]
 mod unverified_judgement_tests {
     use super::*;
-    use lsp_types::NumberOrString;
     use crate::analysis::source::SourceFile;
+    use crate::test_support::project_diagnostics;
+    use lsp_types::NumberOrString;
 
     /// Allows `@unverified`, as a package that uses it has to.
     const ALLOWS: &str = "settings = { annotations = { unverified = { allowed = true } } }\n";
@@ -3129,10 +3062,11 @@ mod unverified_judgement_tests {
 #[cfg(test)]
 mod bare_own_path_tests {
     use super::*;
-    use lsp_types::NumberOrString;
     use crate::analysis::source::SourceFile;
+    use crate::test_support::project_diagnostics;
     use crate::util::position_to_offset;
     use comline_core::schema::ir::compiler::import_resolver::BARE_OWN_SCHEMA_PATH;
+    use lsp_types::NumberOrString;
 
     const MANIFEST: &str = "congregation pkg\nspecification_version = 1\n\n\
         dependencies = {\n    shared = {\n        path = \"../shared\"\n    }\n}\n";
@@ -3349,6 +3283,7 @@ mod bare_own_path_tests {
 mod reference_tests {
     use super::*;
     use crate::analysis::source::SourceFile;
+    use crate::test_support::project_diagnostics;
     use lsp_types::NumberOrString;
 
     const MANIFEST: &str = "congregation pkg\nspecification_version = 1\n\n\
@@ -3566,6 +3501,7 @@ mod reference_tests {
 mod connection_set_tests {
     use super::*;
     use crate::analysis::source::SourceFile;
+    use crate::test_support::project_diagnostics;
     use lsp_types::NumberOrString;
 
     const HEADER: &str = "congregation app\nspecification_version = 1\n";

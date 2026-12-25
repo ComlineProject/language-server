@@ -5,16 +5,6 @@ use crate::analysis::source::ProjectSource;
 use crate::util::position_to_offset;
 use lsp_types::{Location, Position, Url};
 
-/// Find all references to a symbol at a position, considering only this file.
-pub fn find_references(
-    source: &str,
-    uri: &Url,
-    position: Position,
-    include_declaration: bool,
-) -> Vec<Location> {
-    find_references_with_project::<(Url, String)>(source, uri, position, include_declaration, &[])
-}
-
 /// Find all references to the symbol at a position across this file and
 /// `other_files` (every other file in the project, as `(uri, source)`
 /// pairs): every place whose go-to-definition lands on the same
@@ -49,6 +39,22 @@ pub fn find_references_with_project<S: ProjectSource>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The references in a file on its own.
+    fn find_references(
+        source: &str,
+        uri: &Url,
+        position: Position,
+        include_declaration: bool,
+    ) -> Vec<Location> {
+        find_references_with_project::<(Url, String)>(
+            source,
+            uri,
+            position,
+            include_declaration,
+            &[],
+        )
+    }
 
     #[test]
     fn test_find_references_struct() {
