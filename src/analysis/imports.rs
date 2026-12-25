@@ -75,16 +75,15 @@ pub struct ResolvedUse {
 
 /// Every `use`/`import` in `document`, resolved against
 /// `current_namespace`. `package_namespace: vec![]` and
-/// `dependencies: HashMap::new()` are correct here, not a shortcut: schema
-/// namespaces are `src`-relative and package-name-free throughout this
-/// codebase (see core's `glob_schema_sources`/`interpret_schema_sources`),
-/// so this agrees with the LSP's sibling namespaces by construction. Side
-/// effect: `use crate::types::User` and `use types::User` become
-/// indistinguishable here, matching real compiler behavior today. A real
-/// external-dependency `use` simply won't match any sibling in
-/// [`resolve_symbol`] - the LSP deliberately never reads `config.idp`, so
-/// it has no dependency map to resolve one against; see that function's
-/// fallback behavior for how a caller should treat a miss.
+/// `dependencies: HashMap::new()` are correct here, not a shortcut: the
+/// package's own schemas go by their path under `src/`, without its name, and a
+/// dependency's by that path under the name `config.idp` declares it by. Those
+/// are the namespaces the project's files have, so a `use` of either matches
+/// one in [`resolve_symbol`].
+///
+/// Side effect: `use package::types::User` and `use types::User` become
+/// indistinguishable here. The second is an error, which is `import_check`'s to
+/// report.
 pub fn resolved_imports(document: &Document, current_namespace: &[String]) -> Vec<ResolvedUse> {
     let resolver = ImportResolver::new(vec![], HashMap::new(), None);
 

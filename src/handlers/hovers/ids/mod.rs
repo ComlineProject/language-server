@@ -64,7 +64,7 @@ pub fn get_hover_info_with_project<S: ProjectSource>(
     // syntax — not an annotation key, not a symbol reference — regardless
     // of what text happens to sit under the cursor (`//@settings = Test`
     // must not hover as the `@settings` annotation). Same guard
-    // `completion.rs` and `modules::path_module_at` already use.
+    // `completion` and `modules::path_module_at` already use.
     if in_comment_or_string(source, offset) {
         return None;
     }
@@ -947,7 +947,7 @@ fn format_type(ty: &Type) -> String {
 fn find_type_at_position(document: &Document, word: &str) -> Option<&'static str> {
     // Check if it's a primitive type — delegates to `vocabulary` so this
     // can't list a name the grammar doesn't actually have (it used to
-    // hand-roll this match, independently of the one in `completion.rs`
+    // hand-roll this match, independently of the one in `completion`
     // that had the `i8` bug).
     match vocabulary::primitive(word) {
         Some(p) => Some(p.description),

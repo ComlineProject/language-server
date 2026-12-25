@@ -89,8 +89,7 @@ fn dictionary(assignment: &Assignment) -> Option<&[Spanned<Assignment>]> {
     }
 }
 
-/// A rendering of a `Value` that never panics on anything, unlike
-/// `freezing::interpret_settings_value` — this runs on every keystroke,
+/// A rendering of a `Value`, whatever it is: this runs on every keystroke,
 /// including malformed/mid-edit text.
 fn render_value(value: &Value) -> String {
     match value {

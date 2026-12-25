@@ -20,10 +20,9 @@ A Language Server Protocol (LSP) implementation for [Comline](https://github.com
 - **Semantic Tokens** - Comline syntax highlighting from a shared lexer
 - **Document Formatting** - `.ids` and `.idp`, with [comline-formatter](https://github.com/ComlineProject/formatter), the same as `comline fmt`, and the nearest `format.idf` or `comline-format.kdl` above the file. A broken config or two of its rules disagreeing is shown as an error; a file that doesn't parse is left alone
 
-### 🚧 Rougher / next
+### 🚧 Next
 
-- Signature Help — present but thin
-- `std::` imports aren't checked (std isn't part of a build yet either)
+- Signature Help — not there yet
 
 ## Library
 
@@ -305,24 +304,34 @@ struct Request {
 
 ```
 src/
-├── main.rs              # Entry point
+├── main.rs              # The comline-lsp binary
+├── lib.rs               # What builds for the server, and what for the browser too
 ├── backend.rs           # LSP protocol implementation
-├── document.rs          # Document management
+├── document.rs          # The open documents
+├── workspace.rs         # Every schema in the workspace folders, open or not
+├── dependencies.rs      # A package's dependencies, as found on disk
+├── acceptance.rs        # Accepting a dependency's `@unverified` protocols
 ├── parser.rs            # Comline parser integration
-├── util.rs              # Utility functions
-├── analysis/            # Semantic analysis
-│   ├── diagnostics.rs   # Error reporting
-│   ├── symbols.rs       # Symbol extraction
-│   ├── types.rs         # Type resolution
-│   └── imports.rs       # Import resolution
-└── handlers/            # LSP feature handlers
-    ├── completion.rs
+├── util.rs              # Positions, comments and strings, identifiers
+├── analysis/            # What a package means
+│   ├── project.rs       # Its files, parsed, and what a name in them refers to
+│   ├── names.rs         # What a type name names, by core's rule
+│   ├── import_check.rs  # Missing and unresolved `use`s
+│   ├── diagnostics.rs   # Everything reported in a schema
+│   ├── source.rs        # What `config.idp` says
+│   ├── comline_toml.rs  # What's wrong in a `comline.toml`
+│   └── ...
+└── handlers/            # LSP features, a file or folder each
+    ├── completion/
+    ├── hovers/
+    ├── code_actions.rs
     ├── definition.rs
     ├── formatting.rs
-    ├── hover.rs
     ├── references.rs
     ├── rename.rs
-    └── symbols.rs
+    ├── semantic_tokens.rs
+    ├── symbols.rs       # Outline and workspace symbols
+    └── ...
 ```
 
 ### Running Tests

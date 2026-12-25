@@ -1,22 +1,23 @@
-//! Which type and validator names a file's `use`s bring into scope, given the package's
-//! other files - and which names it uses that are declared in another file
-//! but never imported (a missing `use`).
+//! Which type and validator names a file's `use`s bring into scope, given the
+//! package's other files - and which names it uses that are declared in
+//! another file but never imported (a missing `use`).
 //!
-//! In the editor, core validates one file at a time, without the project,
-//! so it can only expand a `use` it can read on its own: `use types::User`
-//! and `use types::User as U` work, but `use types::*`, `use types::{A, B}`
-//! and `use types` bring in nothing, and every name from them was reported
-//! as an unknown type. [`check`] does what core does with the whole project
-//! (`resolve_use_declaration`: expand a glob or whole-namespace `use` into
-//! every name the target declares, an item list into its items), with the
-//! files it's given standing in for the project, and hands the result back as
-//! extra `FrozenUnit::Import`s for core's own validator ([`ImportCheck::scope`]).
+//! In the editor, core validates one file at a time, without the project, so it
+//! can't tell what `use package::types::*`, `use package::types::{A, B}` or
+//! `use package::types` bring in. [`check`] can, with the files it's given
+//! standing in for the project, and hands the result back as extra
+//! `FrozenUnit::Import`s for core's own validator ([`ImportCheck::scope`]).
 //!
-//! Where the target of a glob or whole-namespace `use` isn't among those
-//! files (a dependency package, `std::`, or a file the caller didn't pass),
-//! there is no way to know what it declares, so names that could come from
-//! it are given the benefit of the doubt - `comline build` sees everything
-//! and still catches a real mistake there; the editor shouldn't invent one.
+//! That is the older, wider reading of a `use`, where `use package::types`
+//! brings in every name `types` declares: core's validation and validator names
+//! go by it. Type names go by the Rust model (core#290), core's own rule, which
+//! [`Names`] asks it for.
+//!
+//! Where the target of a glob or whole-namespace `use` isn't among those files
+//! (a dependency that isn't fetched, or a file the caller didn't pass), there
+//! is no way to know what it declares, so names that could come from it are
+//! given the benefit of the doubt - `comline build` sees everything and still
+//! catches a real mistake there; the editor shouldn't invent one.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -53,8 +54,8 @@ pub struct ImportCheck {
     /// can't be checked here.
     pub unverified: Vec<UnverifiedImport>,
     /// Each `use` that reaches one of the package's own schemas by a bare path
-    /// (`use types::User`, for `use types::User`): core's own error
-    /// for it, with its fix - see [`bare_own_schema_paths`].
+    /// (`use types::User`, for `use package::types::User`): core's own error
+    /// for it, with its fix - see `bare_own_schema_paths`.
     pub bare_own: Vec<CoreDiagnostic>,
     /// What core's reference rule refuses in the file (core#290): a name
     /// nothing brought into scope, a qualifier that isn't in scope, a name
@@ -143,7 +144,8 @@ pub(crate) enum Target {
     /// `use types`, `use types::*` or `use types::{A, B}`).
     Found(usize, Vec<String>),
     /// No project file has the namespace (or any prefix of it) - a
-    /// dependency package, `std::`, or a file the caller didn't pass.
+    /// dependency that isn't fetched, a mistake, or a file the caller didn't
+    /// pass.
     Outside,
 }
 
@@ -347,10 +349,9 @@ pub(crate) fn through(bindings: &[(String, Vec<String>)], namespace: &[String]) 
 }
 
 /// Every `use` in `docs[doc]` that doesn't resolve, by core's own rule
-/// (`check_imports`): a path no schema of the project matches, or an item
-/// the matched schema doesn't declare. `std::` paths aren't checked (std
-/// isn't part of a build yet), and two cases get the benefit of the doubt:
-/// a schema that exists but doesn't parse right now, and a declared
+/// (`check_imports`): a path no schema of the project or of `std` matches, or
+/// an item the matched schema doesn't declare. Two cases get the benefit of the
+/// doubt: a schema that exists but doesn't parse right now, and a declared
 /// dependency the project has no files for (reported as unverified, with the
 /// reason).
 ///

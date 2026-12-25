@@ -66,8 +66,6 @@ const UNVERIFIED_CLAIMS_NOT_GIVEN_UP: [&str; 2] =
 /// interpolates. The quick fix inserts the `f`.
 pub const MESSAGE_NOT_INTERPOLATED: &str = "validation::message-not-interpolated";
 
-/// `comline_core::diagnostics::Severity` -> the matching LSP tier - direct
-/// 1:1, no surprises (the two enums were designed to line up exactly).
 /// Diagnostics core spans over a whole declaration, which the editor shows
 /// at its name instead: a duplicate, and what's said about a validator as a
 /// whole (its targets, its asserts' references, an empty `validate`).
@@ -84,6 +82,8 @@ fn narrows_to_name(code: &str) -> bool {
     )
 }
 
+/// `comline_core::diagnostics::Severity` -> the matching LSP tier - direct
+/// 1:1, no surprises (the two enums were designed to line up exactly).
 pub(crate) fn lsp_severity(severity: Severity) -> DiagnosticSeverity {
     match severity {
         Severity::Error => DiagnosticSeverity::ERROR,

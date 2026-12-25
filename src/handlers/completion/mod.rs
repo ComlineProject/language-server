@@ -1195,7 +1195,7 @@ fn matching_remaining<'a>(key_pattern: &'a str, typed: &[String]) -> Option<Vec<
 
 /// Settings-entry completions inside a `settings { ... }` block (named or
 /// unnamed), sourced from [`comline_core::settings::catalog::block_summary`]
-/// — the same catalog [`hover`] reads for a settings entry's own tooltip,
+/// — the same catalog `hovers::ids` reads for a settings entry's own tooltip,
 /// so the two can't describe one key two different ways. Scoped to the key
 /// path already typed before `offset` (see [`matching_remaining`]): a
 /// catalog entry that can't follow what's already there (wrong branch, or
