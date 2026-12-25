@@ -2,16 +2,28 @@
 //! highlighting, consumed by the LSP (`comline-lsp`) and, via WASM, by the
 //! playground's editor.
 //!
-//! A small line-oriented lexer: enough to colour keywords, primitive / user
+//! A small lexer over the text: enough to colour keywords, primitive / user
 //! types, namespace segments, strings (an f-string's `{placeholders}` apart),
-//! `//` comments, `@annotations` and numbers without a full AST walk. Token positions are in characters (==
-//! UTF-16 units for ASCII schemas, which is the common case).
+//! comments, `@annotations` and numbers without a full AST walk.
 
 use comline_core::schema::idl::vocabulary;
-use lsp_types::{SemanticToken, SemanticTokens, SemanticTokensResult, Url};
+use lsp_types::{SemanticToken, SemanticTokenType, SemanticTokens, SemanticTokensResult, Url};
 
-// Indices into the `SemanticTokensLegend` declared in `backend.rs` — keep in
-// sync with `LEGEND_TYPES` there.
+use crate::util::{comments_and_strings, is_ident_char, utf16_len, word_start};
+
+/// What the server tells the client a token's type means: the constants below
+/// are indices into it.
+pub const LEGEND: [SemanticTokenType; 8] = [
+    SemanticTokenType::KEYWORD,
+    SemanticTokenType::TYPE,
+    SemanticTokenType::STRING,
+    SemanticTokenType::COMMENT,
+    SemanticTokenType::NUMBER,
+    SemanticTokenType::DECORATOR,
+    SemanticTokenType::NAMESPACE,
+    SemanticTokenType::VARIABLE,
+];
+
 const KEYWORD: u32 = 0;
 const TYPE: u32 = 1;
 const STRING: u32 = 2;
@@ -21,48 +33,26 @@ const DECORATOR: u32 = 5;
 const NAMESPACE: u32 = 6;
 const VARIABLE: u32 = 7;
 
-/// The token-type names, in legend order. `backend.rs` turns these into
-/// `SemanticTokenType`s.
-pub const LEGEND_TYPES: &[&str] = &[
-    "keyword",
-    "type",
-    "string",
-    "comment",
-    "number",
-    "decorator",
-    "namespace",
-    "variable",
-];
+/// A token as `(start, end, type)`, in bytes. Never over a line break.
+type Token = (usize, usize, u32);
 
 pub fn get_semantic_tokens(source: &str, _uri: &Url) -> Option<SemanticTokensResult> {
-    let mut data: Vec<SemanticToken> = Vec::new();
-    let mut prev_line = 0u32;
-    let mut prev_start = 0u32;
-    // Carried across lines: a `/* ... */` block comment still open at the
-    // end of the previous line, unlike every other token this lexer deals
-    // with.
-    let mut in_block_comment = false;
-
-    for (line_idx, line) in source.split('\n').enumerate() {
-        let line_no = line_idx as u32;
-        for (start, length, token_type) in lex_line(line, &mut in_block_comment) {
-            let delta_line = line_no - prev_line;
-            let delta_start = if delta_line == 0 {
-                start - prev_start
-            } else {
-                start
-            };
-            data.push(SemanticToken {
-                delta_line,
-                delta_start,
-                length,
+    // Each token is placed relative to the one before it.
+    let mut previous = 0;
+    let data = lex(source)
+        .into_iter()
+        .map(|(start, end, token_type)| {
+            let between = &source[previous..start];
+            previous = start;
+            SemanticToken {
+                delta_line: between.matches('\n').count() as u32,
+                delta_start: utf16_len(between.rsplit('\n').next().unwrap_or_default()),
+                length: utf16_len(&source[start..end]),
                 token_type,
                 token_modifiers_bitset: 0,
-            });
-            prev_line = line_no;
-            prev_start = start;
-        }
-    }
+            }
+        })
+        .collect();
 
     Some(SemanticTokensResult::Tokens(SemanticTokens {
         result_id: None,
@@ -70,191 +60,122 @@ pub fn get_semantic_tokens(source: &str, _uri: &Url) -> Option<SemanticTokensRes
     }))
 }
 
-/// `(start_char, length, token_type)` for each token on one line. `in_block_comment`
-/// carries state in and out: true going in means the previous line left a
-/// `/* ... */` open; this line's prefix up to a closing `*/` (or the whole
-/// line, if there isn't one) is consumed as its continuation before normal
-/// lexing resumes.
-fn lex_line(line: &str, in_block_comment: &mut bool) -> Vec<(u32, u32, u32)> {
-    let chars: Vec<char> = line.chars().collect();
-    let mut out = Vec::new();
-    let mut i = 0usize;
-
-    if *in_block_comment {
-        match block_comment_end(&chars, 0) {
-            Some(end) => {
-                out.push((0, (end + 2) as u32, COMMENT));
-                *in_block_comment = false;
-                i = end + 2;
-            }
-            None => {
-                out.push((0, chars.len() as u32, COMMENT));
-                return out;
+/// Every token of `source`, in order.
+fn lex(source: &str) -> Vec<Token> {
+    let mut tokens = Vec::new();
+    let mut from = 0;
+    for found in comments_and_strings(source) {
+        // The `f` of an `f"..."` is part of the string.
+        let is_f_string =
+            found.is_string && &source[word_start(source, found.start)..found.start] == "f";
+        let start = found.start - usize::from(is_f_string);
+        lex_code(source, from, start, &mut tokens);
+        if is_f_string {
+            lex_f_string(source, start, found.end, &mut tokens);
+        } else if found.is_string {
+            tokens.push((start, found.end, STRING));
+        } else {
+            // A block comment is a token on each of its lines.
+            let mut at = start;
+            for line in source[start..found.end].split('\n') {
+                let text = line.strip_suffix('\r').unwrap_or(line);
+                if !text.is_empty() {
+                    tokens.push((at, at + text.len(), COMMENT));
+                }
+                at += line.len() + 1;
             }
         }
+        from = found.end;
     }
-
-    while i < chars.len() {
-        let c = chars[i];
-
-        if c == '/' && chars.get(i + 1) == Some(&'/') {
-            out.push((i as u32, (chars.len() - i) as u32, COMMENT));
-            break;
-        }
-
-        if c == '/' && chars.get(i + 1) == Some(&'*') {
-            match block_comment_end(&chars, i + 2) {
-                Some(end) => {
-                    out.push((i as u32, (end + 2 - i) as u32, COMMENT));
-                    i = end + 2;
-                }
-                None => {
-                    out.push((i as u32, (chars.len() - i) as u32, COMMENT));
-                    *in_block_comment = true;
-                    break;
-                }
-            }
-            continue;
-        }
-
-        if c == 'f' && chars.get(i + 1) == Some(&'"') {
-            i = lex_f_string(&chars, i, &mut out);
-            continue;
-        }
-
-        if c == '"' {
-            let mut j = i + 1;
-            while j < chars.len() && chars[j] != '"' {
-                if chars[j] == '\\' {
-                    j += 1;
-                }
-                j += 1;
-            }
-            let end = (j + 1).min(chars.len());
-            out.push((i as u32, (end - i) as u32, STRING));
-            i = end;
-            continue;
-        }
-
-        if c == '@'
-            && chars
-                .get(i + 1)
-                .is_some_and(|c| c.is_alphabetic() || *c == '_')
-        {
-            let mut j = i + 1;
-            while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '_') {
-                j += 1;
-            }
-            out.push((i as u32, (j - i) as u32, DECORATOR));
-            i = j;
-            continue;
-        }
-
-        if c.is_ascii_digit() {
-            let mut j = i;
-            while j < chars.len()
-                && (chars[j].is_alphanumeric() || chars[j] == '.' || chars[j] == '_')
-            {
-                j += 1;
-            }
-            out.push((i as u32, (j - i) as u32, NUMBER));
-            i = j;
-            continue;
-        }
-
-        if c.is_alphabetic() || c == '_' {
-            let mut j = i;
-            while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '_') {
-                j += 1;
-            }
-            let word: String = chars[i..j].iter().collect();
-            let kind = if let Some(info) = vocabulary::keyword(&word) {
-                // `message` is a keyword only in `error { message = ... }` —
-                // a field named `message` is a plain identifier. Gate on the
-                // next non-whitespace char on this line being `=`, same rule
-                // as the `pygments-comline` lexer.
-                if info.contextual {
-                    let mut k = j;
-                    while k < chars.len() && chars[k].is_whitespace() {
-                        k += 1;
-                    }
-                    if chars.get(k) == Some(&'=') {
-                        Some(KEYWORD)
-                    } else {
-                        None
-                    }
-                } else {
-                    Some(KEYWORD)
-                }
-            } else if chars.get(j) == Some(&':') && chars.get(j + 1) == Some(&':') {
-                // Any segment immediately followed by `::` (except a
-                // path-prefix keyword, caught above) names a package or a
-                // module - `std`/`validators` in `std::validators::
-                // StringBounds`, `types` in `types::User`. Purely
-                // positional: Comline's grammar never allows whitespace
-                // around `::`, and every non-final segment of a `::`-path
-                // is structurally a namespace reference, whether or not it
-                // happens to resolve to anything real right now.
-                Some(NAMESPACE)
-            } else if vocabulary::primitive(&word).is_some()
-                || word.starts_with(|c: char| c.is_uppercase())
-            {
-                Some(TYPE)
-            } else {
-                None
-            };
-            if let Some(k) = kind {
-                out.push((i as u32, (j - i) as u32, k));
-            }
-            i = j;
-            continue;
-        }
-
-        i += 1;
-    }
-
-    out
+    lex_code(source, from, source.len(), &mut tokens);
+    tokens
 }
 
-/// An f-string from its `f` at `start`: the text as `STRING` (the `f`
-/// included, `{{`/`}}` escapes too), each `{path}` as a `VARIABLE` between
-/// uncoloured braces. Returns the index just past the closing quote.
-fn lex_f_string(chars: &[char], start: usize, out: &mut Vec<(u32, u32, u32)>) -> usize {
+/// The tokens of `source[from..to]`, which has no comment or string in it.
+fn lex_code(source: &str, from: usize, to: usize, tokens: &mut Vec<Token>) {
+    let code = &source[..to];
+    let end_of =
+        |start: usize, part: fn(char) -> bool| to - code[start..].trim_start_matches(part).len();
+    let starts_word = |c: char| c.is_alphabetic() || c == '_';
+
+    let mut i = from;
+    while let Some(c) = code[i..].chars().next() {
+        let end = if c == '@' && code[i + 1..].starts_with(starts_word) {
+            let end = end_of(i + 1, is_ident_char);
+            tokens.push((i, end, DECORATOR));
+            end
+        } else if c.is_ascii_digit() {
+            let end = end_of(i, |c| is_ident_char(c) || c == '.');
+            tokens.push((i, end, NUMBER));
+            end
+        } else if starts_word(c) {
+            let end = end_of(i, is_ident_char);
+            if let Some(token_type) = word_type(&source[i..end], &source[end..]) {
+                tokens.push((i, end, token_type));
+            }
+            end
+        } else {
+            i + c.len_utf8()
+        };
+        i = end;
+    }
+}
+
+/// What `word` is, given the text `after` it; `None` for a plain identifier,
+/// which gets no token.
+fn word_type(word: &str, after: &str) -> Option<u32> {
+    if let Some(info) = vocabulary::keyword(word) {
+        // `message` is a keyword only in `error { message = ... }` — a field
+        // named `message` is a plain identifier. Gate on the next
+        // non-whitespace char on this line being `=`, same rule as the
+        // `pygments-comline` lexer.
+        let line = after.lines().next().unwrap_or_default();
+        return (!info.contextual || line.trim_start().starts_with('=')).then_some(KEYWORD);
+    }
+    // Any segment immediately followed by `::` (except a path-prefix keyword,
+    // caught above) names a package or a module - `std`/`validators` in
+    // `std::validators::StringBounds`, `types` in `types::User`. Purely
+    // positional: Comline's grammar never allows whitespace around `::`, and
+    // every non-final segment of a `::`-path is structurally a namespace
+    // reference, whether or not it happens to resolve to anything real right
+    // now.
+    if after.starts_with("::") {
+        return Some(NAMESPACE);
+    }
+    (vocabulary::primitive(word).is_some() || word.starts_with(char::is_uppercase)).then_some(TYPE)
+}
+
+/// An f-string, from its `f` at `start` to `end`: the text as `STRING` (the
+/// `f` included, `{{`/`}}` escapes too), each `{path}` as a `VARIABLE` between
+/// uncoloured braces.
+fn lex_f_string(source: &str, start: usize, end: usize, tokens: &mut Vec<Token>) {
+    let bytes = &source.as_bytes()[..end];
     let mut text_from = start;
-    let mut j = start + 2;
-    let flush = |out: &mut Vec<(u32, u32, u32)>, from: usize, to: usize| {
-        if to > from {
-            out.push((from as u32, (to - from) as u32, STRING));
-        }
-    };
-    while j < chars.len() && chars[j] != '"' {
-        match chars[j] {
-            '\\' => j += 2,
-            '{' | '}' if chars.get(j + 1) == Some(&chars[j]) => j += 2,
-            '{' => {
-                flush(out, text_from, j);
-                let mut k = j + 1;
-                while k < chars.len() && chars[k] != '}' && chars[k] != '"' {
-                    k += 1;
+    let mut i = start + 2;
+    while i < end {
+        match bytes[i] {
+            b'\\' => i += 2,
+            brace @ (b'{' | b'}') if bytes.get(i + 1) == Some(&brace) => i += 2,
+            b'{' => {
+                if i > text_from {
+                    tokens.push((text_from, i, STRING));
                 }
-                if k > j + 1 {
-                    out.push(((j + 1) as u32, (k - j - 1) as u32, VARIABLE));
+                let path = i + 1;
+                let close = source[path..end]
+                    .find(['}', '"'])
+                    .map_or(end, |length| path + length);
+                if close > path {
+                    tokens.push((path, close, VARIABLE));
                 }
-                j = if chars.get(k) == Some(&'}') { k + 1 } else { k };
-                text_from = j;
+                i = close + usize::from(bytes.get(close) == Some(&b'}'));
+                text_from = i;
             }
-            _ => j += 1,
+            _ => i += 1,
         }
     }
-    let end = (j + 1).min(chars.len());
-    flush(out, text_from, end);
-    end
-}
-
-/// The index of the `*` that starts a `*/` at or after `from`, if the rest
-/// of this line's chars contain one.
-fn block_comment_end(chars: &[char], from: usize) -> Option<usize> {
-    (from..chars.len().saturating_sub(1)).find(|&j| chars[j] == '*' && chars[j + 1] == '/')
+    if end > text_from {
+        tokens.push((text_from, end, STRING));
+    }
 }
 
 #[cfg(test)]
@@ -274,8 +195,12 @@ mod tests {
         semantic(src).data.iter().map(|x| x.token_type).collect()
     }
 
-    fn tokens_on(src: &str) -> Vec<(u32, u32, u32)> {
-        lex_line(src, &mut false)
+    /// The tokens of one line of ASCII, as `(start, length, type)`.
+    fn tokens_on(line: &str) -> Vec<(u32, u32, u32)> {
+        lex(line)
+            .into_iter()
+            .map(|(start, end, ty)| (start as u32, (end - start) as u32, ty))
+            .collect()
     }
 
     #[test]
@@ -443,6 +368,29 @@ mod tests {
         // Only `struct` and `S` get tokens — `f` and `i32` are untouched
         // since `i32` isn't a real Comline primitive (lowercase, no token).
         assert_eq!(t.data.len(), 2);
+    }
+
+    #[test]
+    fn positions_count_utf16_units_and_stop_before_a_line_end() {
+        let t = semantic("/* 😀\r\né */ error E { message = f\"é{a}\" }\r\n");
+        let placed: Vec<_> = t
+            .data
+            .iter()
+            .map(|x| (x.delta_line, x.delta_start, x.length, x.token_type))
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                (0, 0, 5, COMMENT),
+                (1, 0, 4, COMMENT),
+                (0, 5, 5, KEYWORD), // error
+                (0, 6, 1, TYPE),    // E
+                (0, 4, 7, KEYWORD), // message
+                (0, 10, 3, STRING),
+                (0, 4, 1, VARIABLE),
+                (0, 2, 1, STRING),
+            ]
+        );
     }
 
     #[test]
