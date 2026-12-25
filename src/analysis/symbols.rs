@@ -147,14 +147,6 @@ impl SymbolTable {
     pub fn all_symbols(&self) -> &[Symbol] {
         &self.symbols
     }
-
-    pub fn len(&self) -> usize {
-        self.symbols.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.symbols.is_empty()
-    }
 }
 
 impl Default for SymbolTable {
@@ -354,11 +346,11 @@ enum Role {
 "#;
         let uri = Url::parse("file:///test.ids").unwrap();
         let result = parser::parse(source).unwrap();
-        assert!(result.is_ok());
+        assert!(result.errors.is_empty());
 
         let table = build_symbol_table(&result.document.unwrap(), &uri, source);
 
-        assert_eq!(table.len(), 2);
+        assert_eq!(table.all_symbols().len(), 2);
         assert!(table.get_in("User", Namespace::Declaration).is_some());
         assert!(table.get_in("Role", Namespace::Declaration).is_some());
 
@@ -381,7 +373,7 @@ enum Role {
 
         let table = build_symbol_table(&result.document.unwrap(), &uri, source);
 
-        assert_eq!(table.len(), 1);
+        assert_eq!(table.all_symbols().len(), 1);
         let alias = table.get_in("UserId", Namespace::Declaration).unwrap();
         assert_eq!(alias.kind, SymbolKind::TYPE_PARAMETER);
         assert!(alias.children.is_empty());
@@ -400,7 +392,7 @@ protocol UserService {
 
         let table = build_symbol_table(&result.document.unwrap(), &uri, source);
 
-        assert_eq!(table.len(), 1);
+        assert_eq!(table.all_symbols().len(), 1);
         let protocol = table.get_in("UserService", Namespace::Declaration).unwrap();
         assert_eq!(protocol.kind, SymbolKind::INTERFACE);
         assert_eq!(protocol.children.len(), 2);
@@ -418,7 +410,7 @@ protocol UserService {
 
         let table = build_symbol_table(&result.document.unwrap(), &uri, source);
 
-        assert_eq!(table.len(), 2, "both declarations are kept");
+        assert_eq!(table.all_symbols().len(), 2, "both declarations are kept");
         assert_eq!(
             table.get_in("Test", Namespace::Declaration).unwrap().kind,
             SymbolKind::STRUCT

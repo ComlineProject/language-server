@@ -14,7 +14,7 @@ struct User {
 "#;
 
     let result = parser::parse(source).unwrap();
-    assert!(result.has_errors(), "Should detect syntax error");
+    assert!(!result.errors.is_empty(), "Should detect syntax error");
 
     let diagnostics = diagnostics::generate_diagnostics(source, &result.errors);
     assert!(!diagnostics.is_empty(), "Should generate diagnostics");
@@ -42,11 +42,10 @@ protocol UserService {
 "#;
 
     let result = parser::parse(source).unwrap();
-    assert!(result.is_ok(), "Should parse successfully");
-    assert!(!result.has_errors(), "Should have no errors");
+    assert!(result.errors.is_empty(), "Should have no errors");
 
     let doc = result.document.unwrap();
-    assert_eq!(parser::get_declaration_count(&doc), 3);
+    assert_eq!(doc.0.len(), 3);
 
     let diagnostics = diagnostics::generate_diagnostics(source, &result.errors);
     assert!(

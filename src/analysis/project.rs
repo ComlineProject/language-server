@@ -658,7 +658,6 @@ impl<'a> ProjectDoc<'a> {
     fn as_file(&self) -> ProjectFile<'a> {
         ProjectFile {
             uri: self.uri,
-            source: self.source,
             namespace: self.namespace.clone(),
         }
     }

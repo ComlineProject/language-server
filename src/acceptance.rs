@@ -15,7 +15,6 @@
 //! The fix is never marked preferred: accepting is a choice the consumer
 //! writes down, so it shouldn't be applied by a "fix all".
 
-use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 
@@ -240,6 +239,7 @@ mod tests {
     use super::*;
     use crate::test_support::apply_edit;
     use lsp_types::Position;
+    use std::collections::BTreeMap;
 
     const HEAD: &str = "congregation app\nspecification_version = 1\n";
 

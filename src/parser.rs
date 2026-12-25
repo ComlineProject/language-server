@@ -10,16 +10,6 @@ pub struct ParseResult {
     pub errors: Vec<rust_sitter::errors::ParseError>,
 }
 
-impl ParseResult {
-    pub fn has_errors(&self) -> bool {
-        !self.errors.is_empty()
-    }
-
-    pub fn is_ok(&self) -> bool {
-        self.document.is_some() && self.errors.is_empty()
-    }
-}
-
 /// Parse Comline schema source code
 pub fn parse(source: &str) -> Result<ParseResult> {
     tracing::debug!("Parsing {} byte(s) of source", source.len());
@@ -95,11 +85,6 @@ pub fn parse_congregation(source: &str) -> Option<Congregation> {
     parse_idp(source).ok()?.document
 }
 
-/// Get declaration count from a document
-pub fn get_declaration_count(doc: &Document) -> usize {
-    doc.0.len()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,10 +98,9 @@ struct User {
 }
 "#;
         let result = parse(source).unwrap();
-        assert!(result.is_ok());
-        assert_eq!(result.errors.len(), 0);
+        assert!(result.errors.is_empty());
         let doc = result.document.unwrap();
-        assert_eq!(get_declaration_count(&doc), 1);
+        assert_eq!(doc.0.len(), 1);
     }
 
     #[test]
@@ -128,9 +112,9 @@ enum Status {
 }
 "#;
         let result = parse(source).unwrap();
-        assert!(result.is_ok());
+        assert!(result.errors.is_empty());
         let doc = result.document.unwrap();
-        assert_eq!(get_declaration_count(&doc), 1);
+        assert_eq!(doc.0.len(), 1);
     }
 
     #[test]
@@ -141,9 +125,9 @@ protocol UserService {
 }
 "#;
         let result = parse(source).unwrap();
-        assert!(result.is_ok());
+        assert!(result.errors.is_empty());
         let doc = result.document.unwrap();
-        assert_eq!(get_declaration_count(&doc), 1);
+        assert_eq!(doc.0.len(), 1);
     }
 
     #[test]
@@ -154,7 +138,7 @@ struct User {
 }
 "#;
         let result = parse(source).unwrap();
-        assert!(result.has_errors());
+        assert!(!result.errors.is_empty());
         assert!(result.document.is_none());
     }
 
@@ -175,9 +159,9 @@ protocol Service {
 }
 "#;
         let result = parse(source).unwrap();
-        assert!(result.is_ok());
+        assert!(result.errors.is_empty());
         let doc = result.document.unwrap();
-        assert_eq!(get_declaration_count(&doc), 3);
+        assert_eq!(doc.0.len(), 3);
     }
 
     #[test]

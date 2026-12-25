@@ -26,7 +26,6 @@ fn test_document_store() {
 
     // Insert document
     store.insert(url.clone(), 1, content.clone());
-    assert!(store.contains(&url));
 
     // Get document
     let doc = store.get(&url).unwrap();
@@ -42,7 +41,7 @@ fn test_document_store() {
 
     // Remove document
     store.remove(&url);
-    assert!(!store.contains(&url));
+    assert!(store.get(&url).is_none());
 }
 
 #[test]
@@ -69,7 +68,7 @@ fn test_parser_basic() {
     let (_, content) = create_test_document();
     let result = parser::parse(&content);
 
-    assert!(result.is_ok());
+    assert!(result.unwrap().errors.is_empty());
 }
 
 #[test]
@@ -85,5 +84,5 @@ fn test_symbol_table() {
         .get_in("NonExistent", Namespace::SettingsPreset)
         .is_none());
     assert!(table.at_offset(0).is_none());
-    assert!(table.is_empty());
+    assert!(table.all_symbols().is_empty());
 }

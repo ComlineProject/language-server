@@ -484,13 +484,8 @@ pub fn schema_at(path: &[String]) -> Option<&'static Json> {
                 _ => return None,
             },
         };
-        if let Some(items) = deref(node).get("items") {
-            if key == "target" || key == "only" {
-                // An array of tables reads as its element.
-                if key == "target" {
-                    node = items;
-                }
-            }
+        if key == "target" {
+            node = deref(node).get("items").unwrap_or(node);
         }
     }
     Some(node)
