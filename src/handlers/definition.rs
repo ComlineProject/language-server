@@ -6,11 +6,10 @@ use crate::analysis::source::ProjectSource;
 use crate::util::position_to_offset;
 use lsp_types::{GotoDefinitionResponse, Location, Position, Range, Url};
 
-/// Find the definition of a symbol at a position, also searching
-/// `other_files` (every other file in the project, as `(uri, source)`
-/// pairs) when it isn't declared in this file. See [`Project::resolve`]
-/// for the lookup order (local, then `use`-scoped, then a flat fallback) -
-/// shared with find-references and rename, so the three always agree.
+/// Find the definition of a symbol at a position, in this file or in
+/// `other_files` (every other file in the project, as `(uri, source)` pairs):
+/// see [`Project::target_at_cursor`], shared with hover, find-references and
+/// rename, so they always agree.
 ///
 /// A path segment that names a module rather than a declaration (`std` or
 /// `validators` in `use std::validators::StringBounds`) is checked first,

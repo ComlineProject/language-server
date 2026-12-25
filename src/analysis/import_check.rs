@@ -483,8 +483,7 @@ pub(crate) fn importable_names(doc: &ProjectDoc) -> BTreeSet<String> {
 /// The project file a `use` points at: the longest prefix of its namespace
 /// that some project file other than `exclude` (the file the `use` is in) has.
 /// A deeper file always wins: `use chat::admin::X` means `chat/admin.ids`
-/// when it's open, not `chat.ids`. The same search as
-/// [`crate::analysis::imports::resolve_symbol`].
+/// when it's open, not `chat.ids`.
 pub(crate) fn target_of(
     project: &Project,
     exclude: Option<usize>,
