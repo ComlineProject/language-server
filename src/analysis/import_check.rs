@@ -21,6 +21,7 @@ use comline_core::schema::ir::compiler::import_resolver::{
 use comline_core::schema::ir::compiler::references::{
     locate, names_written, Refusal, Role, Written, QUALIFIER_NOT_IN_SCOPE,
 };
+use comline_core::utils::text::closest;
 use lsp_types::SymbolKind;
 
 use crate::analysis::imports::ResolvedUse;
@@ -29,7 +30,7 @@ use crate::analysis::project::{Project, ProjectDoc};
 use crate::analysis::source::DependencyKind;
 use crate::analysis::stdlib;
 use crate::analysis::symbols::Namespace;
-use crate::util::{clamped, closest, follows_keyword, word_occurrences};
+use crate::util::{clamped, follows_keyword, word_occurrences};
 
 /// What [`check`] found for one file.
 pub struct ImportCheck {
