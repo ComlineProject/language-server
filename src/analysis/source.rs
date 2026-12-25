@@ -217,7 +217,6 @@ pub fn declared_settings(manifest: &str) -> comline_core::settings::SettingsDict
     use comline_core::package::config::idl::grammar::{Key, Value};
     use comline_core::package::config::ir::context::ProjectContext;
     use comline_core::package::config::ir::frozen;
-    use comline_core::package::config::ir::interpreter::interpret::interpret_context;
 
     // Every fallback here is the built-in base, not an empty dict. A
     // manifest that is mid-edit, unreadable, or outright invalid tells us
@@ -239,8 +238,7 @@ pub fn declared_settings(manifest: &str) -> comline_core::settings::SettingsDict
         return base_settings();
     }
 
-    let context = ProjectContext::with_config(congregation);
-    let Ok(units) = interpret_context(&context, None) else {
+    let Ok(units) = interpret(&ProjectContext::with_config(congregation)) else {
         return base_settings();
     };
     frozen::settings(&units).cloned().unwrap_or_default()
@@ -259,7 +257,6 @@ pub fn declared_settings(manifest: &str) -> comline_core::settings::SettingsDict
 /// than once.
 pub fn manifest_error(manifest: &str, path: Option<&std::path::Path>) -> Option<String> {
     use comline_core::package::config::ir::context::{Origin, ProjectContext};
-    use comline_core::package::config::ir::interpreter::interpret::interpret_context;
 
     let mut congregation = parser::parse_congregation(manifest)?;
     let context = match path {
@@ -275,9 +272,37 @@ pub fn manifest_error(manifest: &str, path: Option<&std::path::Path>) -> Option<
             ProjectContext::with_config(congregation)
         }
     };
-    interpret_context(&context, None)
-        .err()
-        .map(|e| e.to_string())
+    interpret(&context).err()
+}
+
+/// What core makes of the manifest in `context`, as `comline build` does, or
+/// why it can't.
+fn interpret(
+    context: &comline_core::package::config::ir::context::ProjectContext,
+) -> Result<Vec<comline_core::package::config::ir::frozen::FrozenUnit>, String> {
+    use comline_core::package::config::idl::grammar::Value;
+    use comline_core::package::config::ir::interpreter::interpret::interpret_context;
+
+    // The core pinned here panics on a registry with nothing in its braces,
+    // which is what an editor makes of a `{`. This is what newer ones say
+    // (core 9c798eb): with one of those, this check can go.
+    let empty_registry = context
+        .config
+        .assignments
+        .iter()
+        .filter(|a| a.value.key.text() == "publish_registries")
+        .filter_map(|a| match &a.value.value {
+            Value::Dictionary(registries) => Some(&registries.assignments),
+            _ => None,
+        })
+        .flatten()
+        .find(|r| matches!(&r.value.value, Value::Dictionary(d) if d.assignments.is_empty()));
+    if let Some(registry) = empty_registry {
+        let name = registry.value.key.text();
+        return Err(format!("publish registry '{name}' needs a 'uri'"));
+    }
+
+    interpret_context(context, None).map_err(|e| e.to_string())
 }
 
 /// Where in `manifest` a [`manifest_error`] belongs: the entry it's about
@@ -333,7 +358,6 @@ pub struct FrozenConfig {
 /// [`resolve_cross_package_settings`]).
 pub fn frozen_config(manifest: &str, path: Option<&std::path::Path>) -> FrozenConfig {
     use comline_core::package::config::ir::context::{Origin, ProjectContext};
-    use comline_core::package::config::ir::interpreter::interpret::interpret_context;
 
     let Some(mut congregation) = parser::parse_congregation(manifest) else {
         return FrozenConfig {
@@ -351,7 +375,7 @@ pub fn frozen_config(manifest: &str, path: Option<&std::path::Path>) -> FrozenCo
             Origin::Disk(path.to_path_buf()),
             congregation.clone(),
         );
-        if let Ok(units) = interpret_context(&context, None) {
+        if let Ok(units) = interpret(&context) {
             return FrozenConfig {
                 units: Some(units),
                 complete: true,
@@ -360,7 +384,7 @@ pub fn frozen_config(manifest: &str, path: Option<&std::path::Path>) -> FrozenCo
     }
     // Without the profiles: the rest of the manifest is still what it says.
     without_wire_entries(&mut congregation);
-    match interpret_context(&ProjectContext::with_config(congregation), None) {
+    match interpret(&ProjectContext::with_config(congregation)) {
         Ok(units) => FrozenConfig {
             units: Some(units),
             complete: !declares_wire_entries,
@@ -585,14 +609,13 @@ pub fn declared_config(
 ) -> Option<Vec<comline_core::package::config::ir::frozen::FrozenUnit>> {
     use comline_core::package::config::idl::grammar::Key;
     use comline_core::package::config::ir::context::ProjectContext;
-    use comline_core::package::config::ir::interpreter::interpret::interpret_context;
 
     let mut congregation = parser::parse_congregation(manifest)?;
     congregation
         .assignments
         .retain(|a| !matches!(&a.value.key, Key::Identifier(id) if id.value == "settings"));
     without_wire_entries(&mut congregation);
-    interpret_context(&ProjectContext::with_config(congregation), None).ok()
+    interpret(&ProjectContext::with_config(congregation)).ok()
 }
 
 /// Every wire entry `config.idp` declares, frozen as core freezes it, with the
@@ -608,7 +631,6 @@ pub fn declared_wire_units(
     use comline_core::package::config::idl::grammar::Value;
     use comline_core::package::config::ir::context::{Origin, ProjectContext};
     use comline_core::package::config::ir::frozen::FrozenUnit as ConfigUnit;
-    use comline_core::package::config::ir::interpreter::interpret::interpret_context;
 
     let frozen_one = |name: &str| -> Option<ConfigUnit> {
         let path = path?;
@@ -631,7 +653,7 @@ pub fn declared_wire_units(
         congregation.assignments = vec![wire];
         let context =
             ProjectContext::with_config_from_origin(Origin::Disk(path.to_path_buf()), congregation);
-        let units = interpret_context(&context, None).ok()?;
+        let units = interpret(&context).ok()?;
         units
             .into_iter()
             .find(|u| matches!(u, ConfigUnit::WireDeclaration { .. }))
@@ -869,6 +891,21 @@ mod tests {
         // Incomplete: the parse pass already reports this, so reporting it
         // here too would double up.
         assert_eq!(manifest_error("congregation app\nsettings = {", None), None);
+    }
+
+    #[test]
+    fn a_registry_with_empty_braces_is_an_error_not_a_panic() {
+        // It's there as soon as a `{` is typed and the editor closes it.
+        let manifest = "congregation app\nspecification_version = 1\n\
+            publish_registries = {\n    main = {}\n}\n";
+        assert_eq!(
+            manifest_error(manifest, None).as_deref(),
+            Some("publish registry 'main' needs a 'uri'")
+        );
+        // The others core is asked for.
+        assert!(frozen_config(manifest, None).units.is_none());
+        assert!(declared_config(manifest).is_none());
+        assert_eq!(declared_settings(manifest), base_settings());
     }
 
     #[test]
