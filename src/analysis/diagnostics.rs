@@ -1,7 +1,7 @@
 // Diagnostic generation — parse errors, `comline-core`'s validation pass,
 // and what a file's names and `use`s leave unresolved
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::analysis::generation;
 use crate::analysis::import_check::{self, UnresolvedImport, UnverifiedImport};
@@ -217,15 +217,14 @@ struct EditorImports<'p, 'a> {
     core: ProjectImports<'p>,
     names: &'p Names<'p, 'a>,
     doc: usize,
-    /// Names [`import_check`] gave a stand-in import because nothing brought
-    /// them into scope - reported as such, never judged against a validator.
-    stand_ins: BTreeSet<String>,
+    /// Names nothing brought into scope, or of a schema that can't be read
+    /// ([`import_check::ImportCheck::stand_ins`]): never judged.
+    stand_ins: BTreeMap<String, (usize, usize)>,
 }
 
 impl validation::ImportLookup for EditorImports<'_, '_> {
-    /// A schema that doesn't parse right now has whatever is asked of it.
     fn reaches(&self, name: &str) -> bool {
-        self.core.reaches(name) || self.names.in_unparsed(name)
+        self.core.reaches(name)
     }
 
     /// Declared by the official package, the package's `config.idp` or a
@@ -251,7 +250,7 @@ impl validation::ImportLookup for EditorImports<'_, '_> {
     }
 
     fn is_stand_in(&self, name: &str) -> bool {
-        self.stand_ins.contains(name)
+        self.stand_ins.contains_key(name)
     }
 
     fn kind(&self, name: &str) -> Option<validation::symbols::SymbolType> {
@@ -477,7 +476,13 @@ pub fn project_diagnostics_with<'a>(
     let check = import_check::check_with(project, names, doc);
 
     let mut units = names.units(doc);
-    units.extend(check.scope);
+    // An import each, for core's validation not to call them unknown.
+    units.extend(
+        check
+            .stand_ins
+            .iter()
+            .map(|(name, span)| FrozenUnit::Import((name.clone(), None, *span).into())),
+    );
     let imports = EditorImports {
         core: names.imports(doc),
         names,
@@ -3190,6 +3195,85 @@ mod reference_tests {
             .as_str()
             .unwrap()
             .to_string()
+    }
+
+    /// Every kind of name a schema can write of another, each as `q` and the
+    /// name.
+    fn using(q: &str) -> String {
+        format!(
+            "const N: u32 = {q}LIMIT\n\n\
+             type Mine = {q}User\n\n\
+             struct S {{\n    \
+                 @validators = [{q}Short(min = 1)]\n    \
+                 name: char[max {q}LIMIT]\n    \
+                 @validators = [std::validators::StringBounds(min_chars = {q}LIMIT)]\n    \
+                 title: {q}Title\n    \
+                 count: {q}Count = 5\n    \
+                 kind: {q}Kind = First\n    \
+                 users: {q}User[max {q}LIMIT]\n\
+             }}\n\n\
+             protocol P {{\n    function get({q}User) -> {q}User ! {q}Failed;\n}}\n"
+        )
+    }
+
+    /// A schema that doesn't parse right now, or whose dependency isn't
+    /// fetched, may declare any name: nothing is wrong with one it is asked
+    /// for, however a `use` brings it in.
+    #[test]
+    fn names_of_a_schema_that_can_t_be_read_get_the_benefit_of_the_doubt() {
+        const READABLE: &str = "struct User {\n    id: u64\n}\n\nconst LIMIT: u32 = 20\n\n\
+            error Failed {\n    message = \"no\"\n}\n\n\
+            validator Short for string {\n    min: u32\n    validate {\n        \
+            assert(value.length >= params.min, \"x\")\n    }\n}\n\n\
+            type Title = char[max 40]\ntype Count = u32\n\nenum Kind {\n    First\n}\n";
+        const NAMES: [&str; 7] = ["User", "LIMIT", "Failed", "Short", "Title", "Count", "Kind"];
+
+        let shown = |path: &str, other: Option<&str>, chat: &str| {
+            let mut files = vec![
+                local(
+                    "config.idp",
+                    "congregation pkg\nspecification_version = 1\n\n\
+                     dependencies = {\n    far = {\n        version = \"1.0.0\"\n        \
+                     uri = \"https://example.test/far\"\n        commit = \"abc\"\n    }\n}\n",
+                ),
+                local("src/chat.ids", chat),
+            ];
+            files.extend(other.map(|text| local("src/other.ids", text)));
+            files.extend(crate::analysis::stdlib::files(
+                &crate::analysis::stdlib::root(),
+            ));
+            let project = Project::new(&files);
+            let doc = project.index_of(&files[1].uri).expect("chat.ids parses");
+            let mut found = project_diagnostics(&project, doc);
+            // That it isn't fetched is said of the `use`.
+            found.retain(|d| d.severity != Some(DiagnosticSeverity::INFORMATION));
+            assert!(found.is_empty(), "{path}, {other:?}\n{chat}\n{found:?}");
+        };
+        for (path, other) in [
+            ("package::other", Some(READABLE)),
+            (
+                "package::other",
+                Some("struct User {\n    id: u64\n\nconst LIMIT: u32 =\n"),
+            ),
+            ("far::other", None),
+        ] {
+            let each = |alias: &dyn Fn(&str) -> String| -> String {
+                let lines = NAMES.map(|name| format!("use {path}::{name}{}\n", alias(name)));
+                lines.concat()
+            };
+            let list = NAMES.join(", ");
+            for (uses, q) in [
+                (format!("use {path}\n"), "other::"),
+                (format!("use {path} as o\n"), "o::"),
+                (format!("use {path}::*\n"), ""),
+                (format!("use {path}::{{{list}}}\n"), ""),
+                (each(&|_| String::new()), ""),
+                (each(&|name| format!(" as My{name}")), "My"),
+                (String::new(), &*format!("{path}::")),
+            ] {
+                shown(path, other, &format!("{uses}\n{}", using(q)));
+            }
+        }
     }
 
     /// The scope rule says what is wrong with a name that isn't in scope, and

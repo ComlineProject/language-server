@@ -23,9 +23,9 @@ use std::collections::BTreeSet;
 use comline_core::diagnostics::Diagnostic as CoreDiagnostic;
 use comline_core::package::config::idl::grammar as config_grammar;
 use comline_core::package::config::ir::context::ProjectContext;
-use comline_core::schema::ir::compiler::import_resolver::ProjectImports;
+use comline_core::schema::ir::compiler::import_resolver::{check_imports, ProjectImports};
 use comline_core::schema::ir::compiler::interpreter::incremental::IncrementalInterpreter;
-use comline_core::schema::ir::compiler::references::{check_references, Scope};
+use comline_core::schema::ir::compiler::references::{check_references, Scope, NOT_IN_SCOPE};
 use comline_core::schema::ir::context::SchemaContext;
 use comline_core::schema::ir::frozen::unit::FrozenUnit;
 use comline_core::schema::ir::frozen::unit_items::Error;
@@ -143,25 +143,42 @@ impl<'p, 'a> Names<'p, 'a> {
         Some((index, declared))
     }
 
-    /// Whether `name`, a qualified name as a unit holds it, is in a schema that
-    /// doesn't parse right now: taken as declared.
-    pub fn in_unparsed(&self, name: &str) -> bool {
-        name.rsplit_once("::").is_some_and(|(qualifier, _)| {
-            self.project
-                .unparsed
-                .iter()
-                .any(|namespace| namespace.join("::") == qualifier)
+    /// Whether `docs[doc]` has a `*` of a schema that doesn't parse right now:
+    /// it may bring in any name. Core takes a `*` of a schema it doesn't find
+    /// that way, and finds this one, with nothing in it.
+    pub fn may_bring_in_any(&self, doc: usize) -> bool {
+        self.project.docs[doc].imports.iter().any(|u| {
+            let namespace = &u.resolved.absolute_namespace;
+            u.resolved.symbols == ["*"] && self.project.unparsed.contains(namespace)
         })
+    }
+
+    /// The errors core's [`check_imports`] reports for `docs[doc]`.
+    pub fn import_errors(&self, doc: usize) -> Vec<CoreDiagnostic> {
+        let doc = &self.project.docs[doc];
+        check_imports(&doc.document.0, &doc.namespace, &self.context)
+            .err()
+            .unwrap_or_default()
     }
 
     /// The errors core's [`check_references`] reports for `docs[doc]`: a name
     /// nothing brought in, a qualifier that isn't in scope, a name defined
-    /// twice, each with its fix. Every one, in source order.
+    /// twice, each with its fix. Every one, in source order, but for a bare name
+    /// a `*` may have brought in ([`Names::may_bring_in_any`]).
     pub fn reference_errors(&self, doc: usize) -> Vec<CoreDiagnostic> {
-        let doc = &self.project.docs[doc];
-        check_references(&doc.document.0, &doc.namespace, &self.context)
+        let here = &self.project.docs[doc];
+        let mut errors = check_references(&here.document.0, &here.namespace, &self.context)
             .err()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if self.may_bring_in_any(doc) {
+            errors.retain(|error| {
+                let written = error
+                    .span
+                    .and_then(|(start, end)| here.source.get(start..end));
+                error.code != NOT_IN_SCOPE || written.is_none_or(|name| name.contains("::"))
+            });
+        }
+        errors
     }
 
     /// The namespaces `docs[doc]` writes a type path into, for what a hover
