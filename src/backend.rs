@@ -1,19 +1,24 @@
 //
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 //
 use crate::analysis::comline_toml::{self, is_comline_toml};
 use crate::analysis::imports::namespace_of;
 use crate::analysis::names::Names;
-use crate::analysis::source::SourceFile;
-use crate::analysis::stdlib;
+use crate::analysis::project::Project;
+use crate::analysis::source::{self, DeclaredLanguage, SourceFile};
+use crate::analysis::{connections, diagnostics, generation, stdlib};
 use crate::dependencies;
-use crate::document::DocumentStore;
+use crate::document::{Document, DocumentStore};
+use crate::parser;
+use crate::util::keyword_span;
 use crate::workspace::{self, WorkspaceIndex};
 
 //
+use comline_core::package::layout::SCHEMAS_DIR;
+use dashmap::DashMap;
 use lsp_types::*;
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::{Client, LanguageServer};
@@ -25,6 +30,16 @@ pub struct Backend {
     workspace: Arc<WorkspaceIndex>,
     /// The workspace folders, as filesystem paths.
     roots: RwLock<Vec<PathBuf>>,
+    /// Each open `config.idp`'s last [`Backend::dependency_check`].
+    dependency_checks: DashMap<Url, Arc<DependencyCheck>>,
+}
+
+/// What checking a `config.idp` takes from its dependencies, on disk.
+struct DependencyCheck {
+    /// The text it's for.
+    manifest: String,
+    diagnostics: Vec<Diagnostic>,
+    languages: Vec<(String, DeclaredLanguage)>,
 }
 
 impl Backend {
@@ -41,6 +56,7 @@ impl Backend {
             documents: DocumentStore::new(),
             workspace: Arc::new(WorkspaceIndex::default()),
             roots: RwLock::new(Vec::new()),
+            dependency_checks: DashMap::new(),
         }
     }
 
@@ -48,7 +64,7 @@ impl Backend {
     /// [`Backend::package_view`].
     fn other_project_files(&self, uri: &Url) -> Vec<SourceFile> {
         let own = workspace::path_key(uri);
-        self.package_view(uri)
+        self.view_of(uri)
             .into_iter()
             .filter(|f| match (&own, workspace::path_key(&f.uri)) {
                 (Some(own), Some(key)) => *own != key,
@@ -58,58 +74,56 @@ impl Backend {
             .collect()
     }
 
-    /// Everything `uri`'s package is analysed with: its schemas (open
-    /// buffers, else their disk copies), its `config.idp` (which says what
-    /// its dependencies are), and its dependencies' schemas under their
-    /// declared names (see `dependencies`). A file outside any package sees
-    /// only the open files outside any package.
-    fn package_view(&self, uri: &Url) -> Vec<SourceFile> {
-        let root = workspace::package_root(uri);
-        let open = self.documents.all();
-        let open_text = |url: &Url| {
-            let key = workspace::path_key(url);
-            open.iter()
-                .find(|d| workspace::path_key(&d.uri) == key)
-                .map(|d| d.text.clone())
-        };
+    /// The project view of the package `uri` belongs to, a schema or its
+    /// `config.idp`.
+    fn view_of(&self, uri: &Url) -> Vec<SourceFile> {
+        self.package_view(workspace::package_src(uri).as_deref())
+    }
 
-        let mut files: Vec<SourceFile> = open
-            .iter()
+    /// Everything the package whose `src/` is `src_root` is analysed with: its
+    /// schemas (open buffers, else their disk copies), its `config.idp` (which
+    /// says what its dependencies are), and its dependencies' schemas under
+    /// their declared names (see `dependencies`). Files outside any package
+    /// (`None`) see only the open files outside any package.
+    fn package_view(&self, src_root: Option<&Path>) -> Vec<SourceFile> {
+        let root = src_root.map(workspace::normalize);
+        let mut files: Vec<SourceFile> = self
+            .documents
+            .all()
+            .into_iter()
             .filter(|d| {
                 is_schema(&d.uri)
                     && !stdlib::is_std(&d.uri)
                     && workspace::package_root(&d.uri) == root
             })
-            .map(|d| SourceFile::local(d.uri.clone(), d.text.clone()))
+            .map(|d| SourceFile::local(d.uri, d.text))
             .collect();
         files.extend(stdlib::files(&stdlib::root()));
-        if root.is_none() {
+        let Some(src_root) = src_root else {
             return files;
-        }
+        };
 
         let open_keys: HashSet<Option<String>> =
             files.iter().map(|f| workspace::path_key(&f.uri)).collect();
         files.extend(
             self.workspace
-                .package_files(uri)
+                .package_files(src_root)
                 .into_iter()
                 .filter(|(u, _)| !open_keys.contains(&workspace::path_key(u)))
                 .map(|(u, text)| SourceFile::local(u, text)),
         );
 
-        if let Some(manifest) = manifest_url(uri) {
-            let text = open_text(&manifest)
-                .or_else(|| std::fs::read_to_string(manifest.to_file_path().ok()?).ok());
-            if let Some(text) = text {
+        if let Some(manifest) = src_root.parent().and_then(manifest_in) {
+            if let Some(text) = self.text_of(&manifest) {
                 files.push(SourceFile::local(manifest, text));
             }
         }
 
-        for dependency in self.workspace.dependencies_of(uri) {
+        for dependency in self.workspace.dependencies_of(src_root) {
             for (url, text) in dependency.files {
                 let mut namespace = vec![dependency.name.clone()];
                 namespace.extend(namespace_of(&url));
-                let text = open_text(&url).unwrap_or(text);
+                let text = self.open_text(&url).unwrap_or(text);
                 files.push(SourceFile::of_dependency(
                     url,
                     text,
@@ -119,7 +133,7 @@ impl Backend {
             }
             // Its manifest: what the package says about itself (`//!`).
             if let Some((url, text)) = dependency.manifest {
-                let text = open_text(&url).unwrap_or(text);
+                let text = self.open_text(&url).unwrap_or(text);
                 files.push(SourceFile::of_dependency(
                     url,
                     text,
@@ -132,80 +146,54 @@ impl Backend {
         files
     }
 
-    /// What a `comline.toml` is checked against: the package it generates
-    /// (its `config.idp`, schemas and dependencies), seen as one of the
-    /// package's schemas would see it. That's the package its `package`
-    /// names, from the file's directory (docs#217), else the one in its own
-    /// directory. Its paths (`generator`) stay the file's own.
+    /// What a `comline.toml` is checked against: the package it generates (its
+    /// `config.idp`, schemas and dependencies), as its own schemas see it. Its
+    /// paths (`generator`) stay the file's own.
     fn comline_toml_context(&self, uri: &Url) -> comline_toml::Context {
-        let Some(dir) = file_dir(uri)
-        else {
+        let Some(dir) = file_dir(uri) else {
             return comline_toml::Context::default();
         };
-        let named = self
-            .text_of(uri)
-            .and_then(|text| comline_toml::package_path(&text));
-        let package = match named {
-            Some(path) => {
-                let package = plain(&dir.join(path));
-                // Reported on the key; only the file's shape is checked.
-                if !comline_core::package::config::is_package_path(&package) {
-                    return comline_toml::Context::from_files::<SourceFile>(&[], Some(dir));
-                }
-                package
-            }
-            None => dir.clone(),
+        let mut view = match self.generated_package(uri) {
+            Some(package) => self.package_view(Some(&package.join(SCHEMAS_DIR))),
+            // Reported on the key; only the file's shape is checked.
+            None => vec![],
         };
-        // A stand-in for a file under the package's `src/`: never read, it
-        // only places the view.
-        let probe = package
-            .join(comline_core::package::layout::SCHEMAS_DIR)
-            .join(".comline.toml.ids");
-        let view = match Url::from_file_path(&probe) {
-            Ok(probe) => self.package_view(&probe),
-            Err(()) => vec![],
-        };
-        let mut view: Vec<SourceFile> = view
-            .into_iter()
-            .filter(|f| !stdlib::is_std(&f.uri))
-            .collect();
-        // `package_view` finds the manifest from the schemas root; without a
-        // `src/` on disk, read it from beside `comline.toml` instead.
-        if crate::analysis::source::own_manifest(&view).is_none() {
-            if let Some(manifest) = manifest_in(&package) {
-                if let Some(text) = self.text_of(&manifest) {
-                    view.push(SourceFile::local(manifest, text));
-                }
-            }
-        }
+        view.retain(|f| !stdlib::is_std(&f.uri));
         comline_toml::Context::from_files(&view, Some(dir))
+    }
+
+    /// The directory of the package the `comline.toml` at `uri` generates: the
+    /// one its `package` names, from the file's directory (docs#217), else its
+    /// own. `None` when there's no package where it says.
+    fn generated_package(&self, uri: &Url) -> Option<PathBuf> {
+        let dir = file_dir(uri)?;
+        let text = self.text_of(uri);
+        let Some(path) = text.and_then(|text| comline_toml::package_path(&text)) else {
+            return Some(dir);
+        };
+        let package = plain(&dir.join(path));
+        comline_core::package::config::is_package_path(&package).then_some(package)
     }
 
     /// A file's text: its open buffer, else its disk copy.
     fn text_of(&self, url: &Url) -> Option<String> {
-        self.open_text(&workspace::path_key(url))
+        self.open_text(url)
             .or_else(|| std::fs::read_to_string(url.to_file_path().ok()?).ok())
     }
 
-    /// The text of the open buffer whose path key is `key`.
-    fn open_text(&self, key: &Option<String>) -> Option<String> {
+    /// The text of a file's open buffer, however the client spells its URI.
+    fn open_text(&self, url: &Url) -> Option<String> {
+        let key = Some(workspace::path_key(url)?);
         self.documents
-            .get_all_uris()
-            .into_iter()
-            .find(|u| workspace::path_key(u) == *key)
-            .and_then(|u| self.documents.get(&u))
+            .find(|uri| workspace::path_key(uri) == key)
             .map(|d| d.text)
     }
 
     /// Re-read the dependencies of the package whose `src/` is `src_root`,
     /// from its `config.idp` buffer if open, else from disk.
-    fn reindex_dependencies(&self, src_root: &std::path::Path) {
-        let manifest = src_root
-            .parent()
-            .map(|dir| dir.join(dependencies::MANIFEST));
-        let open_text = manifest.and_then(|path| {
-            self.open_text(&Url::from_file_path(&path).ok().and_then(|u| workspace::path_key(&u)))
-        });
+    fn reindex_dependencies(&self, src_root: &Path) {
+        let manifest = src_root.parent().and_then(manifest_in);
+        let open_text = manifest.and_then(|url| self.open_text(&url));
         self.workspace
             .index_dependencies(src_root, open_text.as_deref());
     }
@@ -248,7 +236,7 @@ impl Backend {
         .unwrap_or(0);
 
         tracing::info!("Indexed {} schema file(s) in the workspace", scanned);
-        self.publish_ids_diagnostics().await;
+        self.publish_diagnostics().await;
     }
 }
 
@@ -270,20 +258,14 @@ fn is_schema(uri: &Url) -> bool {
     !is_idp(uri) && !is_comline_toml(uri)
 }
 
-/// The `config.idp` of `uri`'s package (next to its `src/`), if it has one.
-fn manifest_url(uri: &Url) -> Option<Url> {
-    let path = uri.to_file_path().ok()?;
-    manifest_in(comline_core::package::layout::schemas_root_for(&path)?.parent()?)
-}
-
 /// The `config.idp` in `dir`.
-fn manifest_in(dir: &std::path::Path) -> Option<Url> {
+fn manifest_in(dir: &Path) -> Option<Url> {
     Url::from_file_path(dir.join(dependencies::MANIFEST)).ok()
 }
 
 /// `path` with its `.` and `..` taken out as written, as generation reads a
 /// `comline.toml`'s `package`.
-fn plain(path: &std::path::Path) -> PathBuf {
+fn plain(path: &Path) -> PathBuf {
     let mut plain = PathBuf::new();
     for component in path.components() {
         match component {
@@ -300,18 +282,6 @@ fn plain(path: &std::path::Path) -> PathBuf {
 /// The directory of the file at `uri`.
 fn file_dir(uri: &Url) -> Option<PathBuf> {
     uri.to_file_path().ok()?.parent().map(PathBuf::from)
-}
-
-/// For a package manifest (`config.idp`), its package's `src/` directory.
-fn manifest_package_src(uri: &Url) -> Option<PathBuf> {
-    let path = uri.to_file_path().ok()?;
-    if path.file_name()? != dependencies::MANIFEST {
-        return None;
-    }
-    Some(
-        path.parent()?
-            .join(comline_core::package::layout::SCHEMAS_DIR),
-    )
 }
 
 #[tower_lsp::async_trait]
@@ -435,9 +405,7 @@ impl LanguageServer for Backend {
 
         tracing::debug!("Document opened: {}", uri);
         self.documents.insert(uri.clone(), version, text);
-
-        // Parse and send diagnostics
-        self.parse_and_publish_diagnostics(&uri).await;
+        self.check_again(&uri).await;
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
@@ -448,9 +416,7 @@ impl LanguageServer for Backend {
         if let Some(change) = params.content_changes.into_iter().last() {
             tracing::debug!("Document changed: {}", uri);
             self.documents.update(&uri, version, change.text);
-
-            // Re-parse and send diagnostics
-            self.parse_and_publish_diagnostics(&uri).await;
+            self.check_again(&uri).await;
         }
     }
 
@@ -464,10 +430,8 @@ impl LanguageServer for Backend {
         self.client
             .publish_diagnostics(uri.clone(), vec![], None)
             .await;
-        if let Some(src_root) = manifest_package_src(&uri) {
-            self.reindex_dependencies(&src_root);
-        }
-        self.publish_ids_diagnostics().await;
+        self.dependency_checks.remove(&uri);
+        self.check_again(&uri).await;
     }
 
     async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
@@ -475,7 +439,7 @@ impl LanguageServer for Backend {
         let mut reindex: Vec<PathBuf> = Vec::new();
 
         for change in params.changes {
-            if let Some(src_root) = manifest_package_src(&change.uri) {
+            if let Some(src_root) = workspace::manifest_package_src(&change.uri) {
                 reindex.push(src_root);
                 // Every package depending on this one shows its `//!` docs.
                 if let Ok(path) = change.uri.to_file_path() {
@@ -507,8 +471,8 @@ impl LanguageServer for Backend {
         }
 
         if changed {
-            self.publish_ids_diagnostics().await;
-            self.publish_open_manifest_diagnostics().await;
+            self.dependency_checks.clear();
+            self.publish_diagnostics().await;
         }
     }
 
@@ -562,7 +526,7 @@ impl LanguageServer for Backend {
             return Ok(crate::handlers::connections::idp_hover(
                 &document.text,
                 position,
-                &self.package_view(&uri),
+                &self.view_of(&uri),
             ));
         }
         if is_comline_toml(&uri) {
@@ -621,7 +585,7 @@ impl LanguageServer for Backend {
             let items = crate::handlers::connections::idp_completion(
                 &document.text,
                 position,
-                &self.package_view(&uri),
+                &self.view_of(&uri),
             );
             return Ok((!items.is_empty()).then_some(CompletionResponse::Array(items)));
         }
@@ -895,92 +859,43 @@ impl LanguageServer for Backend {
 }
 
 impl Backend {
-    /// Parse a document and publish diagnostics — `.idp` and `.ids` take
-    /// different paths (different grammars, and `.idp` gets parse-error
-    /// diagnostics only, no semantic validation pass — see
-    /// `parser::IdpParseResult`'s doc comment for why).
-    async fn parse_and_publish_diagnostics(&self, uri: &Url) {
+    /// The file at `uri` was opened, closed or changed: check it, and what
+    /// depends on it.
+    async fn check_again(&self, uri: &Url) {
         if is_comline_toml(uri) {
             self.publish_comline_toml_diagnostics(uri).await;
             return;
         }
-        if is_idp(uri) {
-            self.parse_and_publish_idp_diagnostics(uri).await;
-            // A package manifest says what its dependencies are: what the
-            // package's schemas resolve against changes with it.
-            if let Some(src_root) = manifest_package_src(uri) {
-                self.reindex_dependencies(&src_root);
-                self.publish_ids_diagnostics().await;
-            }
-        } else {
-            self.publish_ids_diagnostics().await;
+        // A package manifest says what its dependencies are: what the
+        // package's schemas resolve against changes with it.
+        if let Some(src_root) = workspace::manifest_package_src(uri) {
+            self.reindex_dependencies(&src_root);
         }
+        self.publish_diagnostics().await;
     }
 
-    /// Re-check every open `.ids` file and publish its diagnostics. All of
-    /// them, not just the one that changed: whether a name is imported, or
-    /// declared somewhere at all, depends on the other files of its package
-    /// too (`analysis::import_check`) - open or not. Parsed trees come from
-    /// `analysis::parse_cache`, so only changed files are re-parsed.
-    async fn publish_ids_diagnostics(&self) {
-        use crate::analysis::diagnostics;
-        use crate::analysis::project::Project;
-        use crate::parser;
-
-        let open: Vec<crate::document::Document> = self
-            .documents
-            .all()
-            .into_iter()
-            .filter(|d| is_schema(&d.uri) && !stdlib::is_std(&d.uri))
-            .collect();
-
-        let mut packages: BTreeMap<Option<String>, Vec<&crate::document::Document>> =
-            BTreeMap::new();
-        for document in &open {
-            packages
-                .entry(workspace::package_root(&document.uri))
-                .or_default()
-                .push(document);
+    /// Re-check every open file and publish its diagnostics. All of them, not
+    /// just the one that changed: whether a name is imported, or declared
+    /// somewhere at all, depends on the other files of its package too
+    /// (`analysis::import_check`) - open or not - and what a `config.idp` says
+    /// on its schemas. Parsed trees come from `analysis::parse_cache`, so only
+    /// changed files are re-parsed.
+    async fn publish_diagnostics(&self) {
+        let mut packages: BTreeMap<Option<String>, Vec<Document>> = BTreeMap::new();
+        for document in self.documents.all() {
+            if !is_comline_toml(&document.uri) && !stdlib::is_std(&document.uri) {
+                packages
+                    .entry(workspace::package_root(&document.uri))
+                    .or_default()
+                    .push(document);
+            }
         }
 
-        for documents in packages.values() {
-            let view = self.package_view(&documents[0].uri);
-            let project = Project::new(view.iter());
-
-            // What each file's names are is asked of the one `Names` the
-            // package shares, which holds `Rc`s and so is dropped before the
-            // first `await`.
-            let computed: Vec<_> = {
-                let names = Names::of(&project);
-                documents
-                    .iter()
-                    .map(|document| {
-                        // In the project exactly when it parsed cleanly.
-                        let lsp_diagnostics = match project.index_of(&document.uri) {
-                            Some(index) => {
-                                diagnostics::project_diagnostics_with(&project, &names, index)
-                            }
-                            None => parser::parse(&document.text)
-                                .map(|result| {
-                                    diagnostics::generate_diagnostics(
-                                        &document.text,
-                                        &result.errors,
-                                    )
-                                })
-                                .unwrap_or_default(),
-                        };
-                        (document, lsp_diagnostics)
-                    })
-                    .collect()
-            };
-
-            for (document, lsp_diagnostics) in computed {
+        for documents in packages.into_values() {
+            let found = self.package_diagnostics(&documents);
+            for (document, diagnostics) in documents.into_iter().zip(found) {
                 self.client
-                    .publish_diagnostics(
-                        document.uri.clone(),
-                        lsp_diagnostics,
-                        Some(document.version),
-                    )
+                    .publish_diagnostics(document.uri, diagnostics, Some(document.version))
                     .await;
             }
         }
@@ -997,6 +912,31 @@ impl Backend {
         }
     }
 
+    /// The diagnostics of each of `documents`: open schemas and `config.idp`,
+    /// all of one package.
+    fn package_diagnostics(&self, documents: &[Document]) -> Vec<Vec<Diagnostic>> {
+        let view = self.view_of(&documents[0].uri);
+        let project = Project::new(view.iter());
+        let names = Names::of(&project);
+        documents
+            .iter()
+            .map(|document| {
+                if is_idp(&document.uri) {
+                    return self.manifest_diagnostics(document, &project);
+                }
+                // In the project exactly when it parsed cleanly.
+                match project.index_of(&document.uri) {
+                    Some(index) => diagnostics::project_diagnostics_with(&project, &names, index),
+                    None => parser::parse(&document.text)
+                        .map(|parsed| {
+                            diagnostics::generate_diagnostics(&document.text, &parsed.errors)
+                        })
+                        .unwrap_or_default(),
+                }
+            })
+            .collect()
+    }
+
     async fn publish_comline_toml_diagnostics(&self, uri: &Url) {
         let Some(document) = self.documents.get(uri) else {
             return;
@@ -1008,136 +948,102 @@ impl Backend {
             .await;
     }
 
-    /// Re-publish every open `config.idp`'s diagnostics - whether a
-    /// dependency is fetched can change without the manifest itself changing.
-    async fn publish_open_manifest_diagnostics(&self) {
-        for uri in self.documents.get_all_uris() {
-            if is_idp(&uri) {
-                self.parse_and_publish_idp_diagnostics(&uri).await;
+    /// Everything wrong with the `config.idp` in `document`, whose package is
+    /// `project`.
+    fn manifest_diagnostics(&self, document: &Document, project: &Project) -> Vec<Diagnostic> {
+        let text = &document.text;
+        let errors = match parser::parse_idp(text) {
+            Ok(parsed) => parsed.errors,
+            Err(_) => return vec![],
+        };
+        if !errors.is_empty() {
+            return diagnostics::generate_diagnostics(text, &errors);
+        }
+
+        let dependencies = self.dependency_check(document);
+        let mut found = dependencies.diagnostics.clone();
+
+        // The edition first (core#102): a missing or unknown
+        // `specification_version`, at its span and with its fix.
+        let edition = diagnostics::edition_config_diagnostics(text);
+        let edition_said = !edition.is_empty();
+        found.extend(edition);
+
+        // Anything else a build would reject: a non-numeric
+        // `specification_version`, a non-dictionary `code_generation`, an
+        // unrecognised top-level key, a malformed settings value.
+        //
+        // Skipped when something above already said it: the dependencies'
+        // check covers their block in more detail, and anchors its range at
+        // the entry rather than at the top of the file.
+        let path = document.uri.to_file_path().ok();
+        if let Some(message) = source::manifest_error(text, path.as_deref()) {
+            // An unknown edition is the build's error too; the one above says
+            // it with a span and a fix.
+            let about_edition = edition_said && message.contains("specification_version");
+            if !about_edition && !found.iter().any(|d| d.message == message) {
+                let at = source::manifest_error_span(text, &message);
+                found.push(dependencies::diagnostic(
+                    text,
+                    at,
+                    DiagnosticSeverity::ERROR,
+                    message,
+                ));
             }
         }
+
+        // A cross-package `settings = dep::settings::Name` that didn't resolve
+        // (undeclared dependency, missing block, ambiguous block, malformed
+        // shape) - `project_diagnostics` never says this itself, since it only
+        // runs per `.ids` document, not on the manifest.
+        if let Some(message) = &project.settings_error {
+            found.push(dependencies::diagnostic(
+                text,
+                keyword_span(text, "settings"),
+                DiagnosticSeverity::ERROR,
+                message.clone(),
+            ));
+        }
+
+        // An entry of `connections` for a set no protocol is in.
+        found.extend(connections::manifest_diagnostics(project, text));
+
+        // The declared languages themselves, as `comline build` proves them: a
+        // generator for each version, none below a dependency's, and past the
+        // verified range a warning.
+        found.extend(generation::declaration_diagnostics(
+            text,
+            &project.languages,
+            &project.settings,
+            &dependencies.languages,
+        ));
+        found
     }
 
-    async fn parse_and_publish_idp_diagnostics(&self, uri: &Url) {
-        use crate::analysis::diagnostics;
-        use crate::analysis::project::Project;
-        use crate::parser;
-        use crate::util::keyword_span;
-
-        let document = match self.documents.get(uri) {
-            Some(doc) => doc,
-            None => return,
-        };
-
-        match parser::parse_idp(&document.text) {
-            Ok(result) => {
-                let mut lsp_diagnostics =
-                    diagnostics::generate_diagnostics(&document.text, &result.errors);
-                if !result.has_errors() {
-                    if let Some(package_dir) = file_dir(uri)
-                    {
-                        lsp_diagnostics.extend(dependencies::manifest_diagnostics(
-                            &package_dir,
-                            &document.text,
-                        ));
-                    }
-
-                    // Anything else a build would reject: a non-numeric
-                    // `specification_version`, a non-dictionary
-                    // `code_generation`, an unrecognised top-level key, a
-                    // malformed settings value. All of these were panics
-                    // in core, which killed this process outright, so
-                    // there was never an error here to report - a manifest
-                    // a build refuses produced no editor feedback at all.
-                    //
-                    // Skipped when something above already said it:
-                    // `manifest_diagnostics` covers the dependency block
-                    // in more detail, and anchors its range at the entry
-                    // rather than at the top of the file.
-                    // The edition first (core#102): a missing or unknown
-                    // `specification_version`, at its span and with its fix.
-                    let edition = diagnostics::edition_config_diagnostics(&document.text);
-                    let edition_said = !edition.is_empty();
-                    lsp_diagnostics.extend(edition);
-
-                    if let Some(message) = crate::analysis::source::manifest_error(
-                        &document.text,
-                        document.uri.to_file_path().ok().as_deref(),
-                    ) {
-                        // An unknown edition is the build's error too;
-                        // the one above says it with a span and a fix.
-                        let about_edition =
-                            edition_said && message.contains("specification_version");
-                        if !about_edition && !lsp_diagnostics.iter().any(|d| d.message == message) {
-                            let (start, end) = crate::analysis::source::manifest_error_span(
-                                &document.text,
-                                &message,
-                            );
-                            lsp_diagnostics.push(dependencies::diagnostic(
-                                &document.text,
-                                (start, end),
-                                DiagnosticSeverity::ERROR,
-                                message,
-                            ));
-                        }
-                    }
-
-                    // A cross-package `settings = dep::settings::Name` that
-                    // didn't resolve (undeclared dependency, missing block,
-                    // ambiguous block, malformed shape) - `project_diagnostics`
-                    // never sees this itself, since it only runs per `.ids`
-                    // document, not on the manifest.
-                    let view = self.package_view(uri);
-                    let project = Project::new(view.iter());
-                    if let Some(message) = project.settings_error.clone() {
-                        lsp_diagnostics.push(dependencies::diagnostic(
-                            &document.text,
-                            keyword_span(&document.text, "settings"),
-                            DiagnosticSeverity::ERROR,
-                            message,
-                        ));
-                    }
-
-                    // An entry of `connections` for a set no protocol is in.
-                    lsp_diagnostics.extend(crate::analysis::connections::manifest_diagnostics(
-                        &project,
-                        &document.text,
-                    ));
-
-                    // The declared languages themselves, as `comline build`
-                    // proves them: a generator for each version, none below
-                    // a dependency's, and past the verified range a warning.
-                    let dependency_languages = file_dir(uri)
-                        .map(|dir| dependencies::dependency_languages(&dir, &document.text))
-                        .unwrap_or_default();
-                    lsp_diagnostics.extend(crate::analysis::generation::declaration_diagnostics(
-                        &document.text,
-                        &project.languages,
-                        &project.settings,
-                        &dependency_languages,
-                    ));
-                }
-
-                if result.has_errors() {
-                    tracing::debug!(
-                        ".idp parse errors for {}: {} error(s)",
-                        uri,
-                        result.errors.len()
-                    );
-                } else {
-                    tracing::debug!("Successfully parsed .idp {}", uri);
-                }
-
-                self.client
-                    .publish_diagnostics(uri.clone(), lsp_diagnostics, Some(document.version))
-                    .await;
-            }
-            Err(e) => {
-                tracing::error!("Failed to parse .idp {}: {}", uri, e);
-                self.client
-                    .publish_diagnostics(uri.clone(), vec![], Some(document.version))
-                    .await;
+    /// What the `config.idp` in `document` takes from its dependencies. Each
+    /// of them is compiled for it, so it's kept until the manifest or a file on
+    /// disk changes, not done again for every change to a schema.
+    fn dependency_check(&self, document: &Document) -> Arc<DependencyCheck> {
+        if let Some(check) = self.dependency_checks.get(&document.uri) {
+            if check.manifest == document.text {
+                return Arc::clone(&check);
             }
         }
+        let manifest = document.text.clone();
+        let check = Arc::new(match file_dir(&document.uri) {
+            Some(dir) => DependencyCheck {
+                diagnostics: dependencies::manifest_diagnostics(&dir, &manifest),
+                languages: dependencies::dependency_languages(&dir, &manifest),
+                manifest,
+            },
+            None => DependencyCheck {
+                diagnostics: vec![],
+                languages: vec![],
+                manifest,
+            },
+        });
+        self.dependency_checks
+            .insert(document.uri.clone(), Arc::clone(&check));
+        check
     }
 }

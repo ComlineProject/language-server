@@ -237,11 +237,17 @@ pub fn declared_settings(manifest: &str) -> comline_core::settings::SettingsDict
 ///
 /// `None` for a manifest that is merely incomplete: a parse failure is
 /// already reported by the parse pass, and reporting it twice is worse
-/// than once.
+/// than once. Nor for a `settings` that refers to a dependency's block: that
+/// takes the dependency to judge, which the project it's part of has
+/// ([`resolve_cross_package_settings`]).
 pub fn manifest_error(manifest: &str, path: Option<&std::path::Path>) -> Option<String> {
+    use comline_core::package::config::idl::grammar::Value;
     use comline_core::package::config::ir::context::{Origin, ProjectContext};
 
     let mut congregation = parser::parse_congregation(manifest)?;
+    congregation.assignments.retain(|a| {
+        a.value.key.text() != "settings" || !matches!(a.value.value, Value::Namespaced(_))
+    });
     let context = match path {
         // On disk, `wire.declares` is checked as a build checks it: each
         // profile read from beside the manifest.
@@ -955,6 +961,11 @@ mod tests {
             .expect("a reference should resolve to Some")
             .expect("resolution should succeed");
         assert_eq!(result.get("max_depth"), Some(&SettingsValue::Integer(4)));
+    }
+
+    #[test]
+    fn manifest_error_leaves_a_dependencys_settings_block_to_the_project() {
+        assert_eq!(manifest_error(&consumer_manifest(), None), None);
     }
 
     #[test]

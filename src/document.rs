@@ -59,6 +59,14 @@ impl DocumentStore {
         self.documents.get(uri).map(|doc| doc.clone())
     }
 
+    /// The open document whose URI `is_it`.
+    pub fn find(&self, is_it: impl Fn(&Url) -> bool) -> Option<Document> {
+        self.documents
+            .iter()
+            .find(|entry| is_it(entry.key()))
+            .map(|entry| entry.value().clone())
+    }
+
     /// Get all document URIs
     pub fn get_all_uris(&self) -> Vec<Url> {
         self.documents

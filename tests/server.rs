@@ -112,6 +112,15 @@ impl Client {
         );
     }
 
+    /// Asks `method` at `line`:`character` of a file.
+    fn ask_at(&mut self, method: &str, path: &str, line: u32, character: u32) -> Value {
+        let uri = self.uri(path);
+        self.ask(
+            method,
+            json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}}),
+        )
+    }
+
     fn send(&mut self, message: Value) {
         let body = message.to_string();
         write!(self.input, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
@@ -226,7 +235,116 @@ fn initialize_reports_server_info_with_core_rev() {
     assert_eq!(info["version"], server_version().as_str());
 }
 
-// ---- What only shows with the whole server running
+// ---- `config.idp` is checked with its package
+
+/// A protocol on the connection set `main`.
+const MAIN: &str = "@connection = main\nprotocol P {\n    function f();\n}\n";
+
+fn app(rest: &str) -> String {
+    format!("congregation app\nspecification_version = 1\n{rest}")
+}
+
+#[test]
+fn a_manifest_shows_what_only_its_package_can_say() {
+    // Its view of the package was always empty, so neither was found: a set no
+    // protocol is in, and a language version nothing generates.
+    let config = app(
+        "connections = { ghost = { wire = { format = \"comline.packed@1\" } } }\n\
+         code_generation = { languages = { rust#0.1.0 = {} } }\n",
+    );
+    let mut client = Client::open(
+        "manifest",
+        &[("app/config.idp", &config), ("app/src/api.ids", MAIN)],
+    );
+    client.expect_diagnostics(
+        "app/config.idp",
+        &[
+            "`connections` has an entry for `ghost`",
+            "`rust#0.1.0` is older than the rust generator handles",
+        ],
+    );
+}
+
+#[test]
+fn a_dependencys_settings_block_is_judged_with_the_dependency() {
+    // The set is there for a diagnostic to wait for: any about the settings
+    // would come with it.
+    let config = app("dependencies = { shared = { path = \"../shared\" } }\n\
+         settings = shared::settings::Strict\n\
+         connections = { ghost = { wire = { format = \"comline.packed@1\" } } }\n");
+    let mut client = Client::open(
+        "settings",
+        &[
+            ("app/config.idp", &config),
+            ("app/src/api.ids", MAIN),
+            (
+                "shared/config.idp",
+                "congregation shared\nspecification_version = 1\n",
+            ),
+            (
+                "shared/src/a.ids",
+                "settings Strict {\n    max_depth = 4\n}\n",
+            ),
+        ],
+    );
+    client.expect_diagnostics(
+        "app/config.idp",
+        &["`connections` has an entry for `ghost`"],
+    );
+
+    let missing = config.replace("Strict", "Nope");
+    client.did_change("app/config.idp", 2, &[&missing]);
+    client.expect_diagnostics(
+        "app/config.idp",
+        &["settings = shared::settings::Nope: package `shared` has no settings block named `Nope`"],
+    );
+}
+
+#[test]
+fn a_manifest_is_checked_again_when_a_schema_changes() {
+    let config =
+        app("connections = {\n    main = { wire = { format = \"comline.packed@1\" } }\n}\n");
+    let mut client = Client::open(
+        "recheck",
+        &[("app/config.idp", &config), ("app/src/api.ids", MAIN)],
+    );
+    client.expect_diagnostics("app/config.idp", &[]);
+
+    let renamed = MAIN.replace("main", "other");
+    client.did_change("app/src/api.ids", 2, &[&renamed]);
+    client.expect_diagnostics("app/config.idp", &["`connections` has an entry for `main`"]);
+
+    client.did_change("app/src/api.ids", 3, &[MAIN]);
+    client.expect_diagnostics("app/config.idp", &[]);
+}
+
+#[test]
+fn connections_complete_and_hover_with_the_sets_of_the_package() {
+    // Under a folder named `src`, which isn't this package's.
+    let config =
+        app("connections = {\n    main = { wire = { format = \"comline.packed@1\" } }\n    \n}\n");
+    let schema = format!("{MAIN}\n@connection = admin\nprotocol Q {{\n    function g();\n}}\n");
+    let mut client = Client::open(
+        "connections",
+        &[
+            ("src/app/config.idp", &config),
+            ("src/app/src/api.ids", &schema),
+        ],
+    );
+    let items = client.ask_at("textDocument/completion", "src/app/config.idp", 4, 4);
+    let labels: Vec<&str> = items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    assert_eq!(labels, ["admin"], "the set without an entry: {items}");
+
+    let hover = client.ask_at("textDocument/hover", "src/app/config.idp", 3, 5);
+    assert!(hover.to_string().contains("**members:** `P`"), "{hover}");
+}
+
+// ---- When files are read and checked again
 
 #[test]
 fn the_last_of_several_changes_is_the_text() {
