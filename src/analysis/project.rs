@@ -3,14 +3,14 @@
 //! share: [`Project::resolve`]. References are then, by construction,
 //! exactly the places whose go-to-definition lands on the same declaration.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use comline_core::package::config::ir::frozen::FrozenUnit as ConfigUnit;
-use comline_core::schema::idl::grammar::{Declaration, Document, Field, Type};
+use comline_core::schema::idl::grammar::Document;
 use comline_core::schema::idl::module_docs::module_docs;
-use comline_core::schema::ir::compiler::references::Scope;
-use lsp_types::{Location, Url};
+use comline_core::schema::ir::compiler::references::{locate, names_written, Role, Scope};
+use lsp_types::{Location, SymbolKind, Url};
 
 use crate::analysis::imports::{self, ProjectFile, ResolvedUse};
 use crate::analysis::modules;
@@ -18,7 +18,7 @@ use crate::analysis::names::Names;
 use crate::analysis::parse_cache;
 use crate::analysis::source::{self, DeclaredDependency, ProjectSource};
 use crate::analysis::symbols::{self, Namespace, Symbol, SymbolTable};
-use crate::util::{byte_range_to_lsp_range, clamped, follows_keyword, word_occurrences};
+use crate::util::{byte_range_to_lsp_range, clamped, code_only, follows_keyword, word_occurrences};
 
 /// One parsed project file.
 pub struct ProjectDoc<'a> {
@@ -481,15 +481,24 @@ impl<'a> Project<'a> {
         self.symbol(target).map(|s| s.location.clone())
     }
 
-    /// Every reference to `target` across the project, declaration
-    /// excluded: type positions anywhere that resolve to it (written as
-    /// its name or as an `as` alias of it), plus the name as written inside
-    /// a `use` line that imports it.
+    /// Every reference to `target` across the project, declaration excluded:
+    /// each name core reads in a schema that resolves to it (written as its
+    /// name or as an `as` alias of it), whatever it is written for, plus the
+    /// name as written inside a `use` line that imports it.
     pub fn references(&self, target: &Target) -> Vec<Reference> {
         let mut found = Vec::new();
-        let Some(target_name) = self.symbol(target).map(|s| s.name.as_str()) else {
+        let Some(symbol) = self.symbol(target) else {
             return found;
         };
+        let target_name = symbol.name.as_str();
+        // Only an `@settings` in the same schema names a preset.
+        if symbol.namespace == Namespace::SettingsPreset {
+            let doc = &self.docs[target.doc];
+            return symbols::preset_uses(doc.source, target_name)
+                .into_iter()
+                .map(|offset| self.reference(doc, offset, target_name, true))
+                .collect();
+        }
         let names = Names::of(self);
 
         for (index, doc) in self.docs.iter().enumerate() {
@@ -498,32 +507,33 @@ impl<'a> Project<'a> {
             if doc.dependency.is_some() {
                 continue;
             }
-            let mut seen = BTreeSet::new();
             let scope = names.scope(index);
+            let resolve = |name: &str| self.resolve_in(&scope, index, name, Namespace::Declaration);
+            let written = names_written(&doc.document.0);
+            let spans = locate(Some(&code_only(doc.source)), &written);
 
-            for span in type_spans(&doc.document) {
-                // Each name as written (`User`, `types::User`); the symbol it
-                // names is the last segment.
-                for written in named_types(span.1) {
-                    // A type position, so the declaration namespace - a
-                    // settings preset of the same name is a different
-                    // symbol and must not be swept up here.
-                    // In scope only: a file naming `User` without importing
-                    // it doesn't refer to this one, and rename mustn't edit it.
-                    if self
-                        .resolve_in(&scope, index, written, Namespace::Declaration)
-                        .as_ref()
-                        != Some(target)
-                    {
-                        continue;
-                    }
-                    let name = written.rsplit("::").next().unwrap_or(written);
-                    for offset in path_occurrences(doc.source, span.0, written) {
-                        if seen.insert(offset) {
-                            found.push(self.reference(doc, offset, name, name == target_name));
-                        }
-                    }
+            for (i, (written_here, (span, exact))) in written.iter().zip(spans).enumerate() {
+                // In scope only: a file naming `User` without importing it
+                // doesn't refer to this one, and rename mustn't edit it.
+                if !exact || resolve(&written_here.name).as_ref() != Some(target) {
+                    continue;
                 }
+                // The value of an enum, right after its type, is a variant,
+                // also where a constant has the same name.
+                let of_enum = i.checked_sub(1).map(|i| &written[i]).is_some_and(|ty| {
+                    ty.role == Role::Type
+                        && ty.within.1 == written_here.within.0
+                        && resolve(&ty.name)
+                            .and_then(|ty| self.symbol(&ty))
+                            .is_some_and(|ty| ty.kind == SymbolKind::ENUM)
+                });
+                if of_enum {
+                    continue;
+                }
+                // `types::User` names the symbol by its last segment.
+                let name = written_here.name.rsplit("::").next().unwrap_or_default();
+                let offset = span.1 - name.len();
+                found.push(self.reference(doc, offset, name, name == target_name));
             }
 
             if index != target.doc {
@@ -658,81 +668,6 @@ fn occurrences_in(source: &str, span: (usize, usize), name: &str) -> Vec<usize> 
         .filter(|&i| !text[i + name.len()..].starts_with("::"))
         .map(|i| start + i)
         .collect()
-}
-
-/// Where the last segment of `written` (`User` in `types::User`) is in `span`
-/// each time `written` is written there as a whole path - not part of a longer
-/// one, and, for a bare name, not the end of a qualified one: in
-/// `use User::User`, only the second `User` is the symbol.
-fn path_occurrences(source: &str, span: (usize, usize), written: &str) -> Vec<usize> {
-    let (start, text) = clamped(source, span);
-    let name_len = written.rsplit("::").next().map_or(0, str::len);
-    let part_of_path = |c: char| crate::util::is_ident_char(c) || c == ':';
-
-    text.match_indices(written)
-        .filter(|&(i, _)| {
-            let before = text[..i].chars().next_back();
-            let after = text[i + written.len()..].chars().next();
-            !before.is_some_and(part_of_path) && !after.is_some_and(part_of_path)
-        })
-        .map(|(i, _)| start + i + written.len() - name_len)
-        .collect()
-}
-
-/// Every type position in a document, with its byte span.
-fn type_spans(document: &Document) -> Vec<((usize, usize), &Type)> {
-    let mut spans = Vec::new();
-
-    for decl in &document.0 {
-        match &**decl {
-            Declaration::Struct(s) => spans.extend(field_type_spans(s.fields())),
-            Declaration::Error(e) => spans.extend(field_type_spans(e.fields())),
-            Declaration::Validator(v) => {
-                spans.extend(
-                    v.properties
-                        .iter()
-                        .map(|p| (p.property_type.span, &p.property_type.value)),
-                );
-            }
-            Declaration::Protocol(p) => {
-                for func in p.functions() {
-                    if let Some(args) = func.args() {
-                        spans.push((args.first().arg_type_span(), args.first().arg_type()));
-                        for arg in args.rest() {
-                            let arg = arg.arg_type();
-                            spans.push((arg.arg_type_span(), arg.arg_type()));
-                        }
-                    }
-                    if let Some(ret) = func.return_type() {
-                        spans.push((ret.return_type_span(), ret.return_type()));
-                    }
-                }
-            }
-            Declaration::Const(c) => spans.push((c.type_def_span(), c.type_def())),
-            Declaration::TypeAlias(t) => spans.push((t.target_type_span(), t.target_type())),
-            Declaration::Use(_) | Declaration::Enum(_) | Declaration::Settings(_) => {}
-        }
-    }
-
-    spans
-}
-
-/// Each field's type, with its span.
-fn field_type_spans(
-    fields: &[rust_sitter::Spanned<Field>],
-) -> impl Iterator<Item = ((usize, usize), &Type)> {
-    fields.iter().map(|f| (f.field_type_span(), f.field_type()))
-}
-
-/// The named types `ty` refers to, as written (`User`, or qualified
-/// `types::User`), through arrays and unions.
-fn named_types(ty: &Type) -> BTreeSet<&str> {
-    match ty {
-        Type::Named(name) => BTreeSet::from([name.text.as_str()]),
-        Type::Array(array) => named_types(array.elem_type()),
-        Type::Union(union) => union.members().iter().flat_map(named_types).collect(),
-        _ => BTreeSet::new(),
-    }
 }
 
 #[cfg(test)]
