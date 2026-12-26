@@ -44,6 +44,10 @@ comline-core = { git = "https://github.com/ComlineProject/core", rev = "cdc21698
 # generators' `SUPPORT` tables are read; nothing is generated. Pinned to the
 # same commits as the CLI, so a build has one `comline-codegen`.
 comline-codegen = { git = "https://github.com/ComlineProject/generation", rev = "62e452bf4d3eee0d556170210cc6f1d7a50bf51f" }
+# The components `comline component` installed, which generate what the CLI
+# generates here. Only their descriptions are read.
+comline-components = { git = "https://github.com/ComlineProject/generation", rev = "62e452bf4d3eee0d556170210cc6f1d7a50bf51f" }
+semver = "1"
 comline-codegen-rust = { git = "https://github.com/ComlineProject/comline-rust", rev = "a966bd84e856d237d3fea251d0ecb15559d5db2c" }
 comline-codegen-typescript = { git = "https://github.com/ComlineProject/comline-typescript", rev = "d65e425545841849bd54512f9f10db4f1902573f" }
 

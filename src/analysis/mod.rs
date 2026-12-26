@@ -1,3 +1,4 @@
+pub mod components;
 pub mod connections;
 pub mod diagnostics;
 pub mod generation;
