@@ -12,7 +12,8 @@ use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
 use comline_codegen::protocol::Description;
-use comline_components::{Manifest, New, Store};
+use comline_components::trust::{own_repository, Trusted};
+use comline_components::{Installed, Manifest, New, Store};
 use comline_language_server::version::{server_version, CORE_REV};
 use lsp_types::{PublishDiagnosticsParams, Url};
 use serde_json::{json, Value};
@@ -32,7 +33,7 @@ fn released(language: &str) -> Manifest {
 }
 
 /// Installs a generator that says this, in the store of the server at `root`.
-fn install(root: &Path, name: &str, description: Description) {
+fn install(root: &Path, name: &str, description: Description) -> Installed {
     // Nothing runs it, so an empty module does, different for each.
     let mut wasm = b"\0asm\x01\0\0\0\0".to_vec();
     wasm.push(name.len() as u8 + 1);
@@ -40,13 +41,14 @@ fn install(root: &Path, name: &str, description: Description) {
     wasm.extend(name.as_bytes());
     Store::at(root.join("components"))
         .install(New {
+            repository: own_repository(&name.parse().unwrap()),
             name: name.parse().unwrap(),
             wasm: &wasm,
             description,
             symbols: None,
             source: None,
         })
-        .unwrap();
+        .unwrap()
 }
 
 /// A running server and the workspace folder it was started in, both gone with
@@ -82,6 +84,7 @@ impl Client {
         let mut server = Command::new(BIN)
             // Not what whoever runs the tests has installed.
             .env("COMLINE_COMPONENTS", root.join("components"))
+            .env("COMLINE_TRUST", root.join("trust.json"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -500,11 +503,18 @@ fn an_installed_generator_counts_while_the_server_runs() {
     go.id = "go".into();
     go.versions.floor = "1.20".into();
     go.versions.verified_up_to = "1.21".into();
-    install(&client.root, "acme/go", description);
+    let go = install(&client.root, "acme/go", description);
 
     // A change to the package checks every open file again.
     client.did_change("app/config.idp", 2, &[&format!("{config}\n")]);
     client.expect_diagnostics("app/config.idp", &[]);
+    client.expect_diagnostics("app/comline.toml", &["`acme/go` 0.1.0 isn't trusted on this machine yet"]);
+
+    // As that command records it.
+    let mut trusted = Trusted::default();
+    trusted.components.insert((&go.manifest).into());
+    trusted.write(&client.root.join("trust.json")).unwrap();
+    client.did_change("app/config.idp", 3, &[&config]);
     client.expect_diagnostics("app/comline.toml", &[]);
 }
 

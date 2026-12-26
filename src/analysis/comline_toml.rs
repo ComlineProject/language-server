@@ -62,6 +62,8 @@ pub const UNMAPPED_WIRE_ENTRY: &str = "comline-toml::unmapped-wire-entry";
 pub const GENERATOR_PATH: &str = "comline-toml::generator-path";
 /// An installed component that is named and isn't there, or can't be used.
 pub const COMPONENT: &str = "comline-toml::component";
+/// An installed component that the user hasn't trusted yet.
+pub const UNTRUSTED: &str = "comline-toml::untrusted-component";
 /// A `package` that isn't a directory with a `config.idp`.
 pub const PACKAGE_PATH: &str = "comline-toml::package-path";
 /// A `[generate.target.dependency.<name>]` that configures what isn't
@@ -317,6 +319,16 @@ impl Problem {
             data: None,
         }
     }
+
+    /// `component`, used at `span`, isn't trusted yet. Nothing's wrong with the
+    /// file, and the CLI asks.
+    fn untrusted(span: (usize, usize), component: &Installed) -> Option<Self> {
+        let why = components::untrusted(component)?;
+        Some(Problem {
+            severity: DiagnosticSeverity::WARNING,
+            ..Problem::error(span, UNTRUSTED, why)
+        })
+    }
 }
 
 impl Analysis {
@@ -340,14 +352,14 @@ impl Analysis {
     }
 
     /// The installed component that `key` names, `{ name = "acme/go" }`, at
-    /// `path` in the target block `target`. The error is at the part that's
-    /// wrong. `None` when it names none, or no store is known.
+    /// `path` in the target block `target`, and where it's named. The error is at
+    /// the part that's wrong. `None` when it names none, or no store is known.
     fn component(
         &self,
         kind: Kind,
         target: Option<usize>,
         path: &[&str],
-    ) -> Option<Result<Installed, Problem>> {
+    ) -> Option<Result<(Installed, (usize, usize)), Problem>> {
         let part = |key: &str| {
             self.entries.iter().find(|e| {
                 e.target == target
@@ -364,7 +376,7 @@ impl Analysis {
             None => None,
         };
         let found = components::named(kind, name.text.as_deref()?, written.map(|(_, v)| v))?;
-        Some(found.map_err(|e| match e {
+        Some(found.map(|component| (component, at(name))).map_err(|e| match e {
             Unusable::Name(why) => error(name, BAD_VALUE, why),
             Unusable::Version(why) => error(version.unwrap_or(name), BAD_VALUE, why),
             Unusable::MissingVersion(why) => error(version.unwrap_or(name), COMPONENT, why),
@@ -373,7 +385,10 @@ impl Analysis {
     }
 
     /// [`Analysis::component`] for the `generator` of target block `target`.
-    fn target_component(&self, target: usize) -> Option<Result<Installed, Problem>> {
+    fn target_component(
+        &self,
+        target: usize,
+    ) -> Option<Result<(Installed, (usize, usize)), Problem>> {
         self.component(
             Kind::Generator,
             Some(target),
@@ -1066,7 +1081,10 @@ fn semantic(analysis: &mut Analysis, context: &Context, read: Option<&ComlineTom
         // handles itself, and is never run to ask. An installed one said so
         // when it was installed.
         let installed = match analysis.target_component(index) {
-            Some(Ok(component)) => Some(component),
+            Some(Ok((component, at))) => {
+                problems.extend(Problem::untrusted(at, &component));
+                Some(component)
+            }
             Some(Err(problem)) => {
                 problems.push(problem);
                 None
@@ -1080,6 +1098,11 @@ fn semantic(analysis: &mut Analysis, context: &Context, read: Option<&ComlineTom
                 Ok(one) => language_text = one,
                 Err(e) => problems.push(Problem::error(block.header, INVALID, e)),
             }
+        }
+        if let (None, Some(entry)) = (generator, language) {
+            let default = components::default_generator(&language_text);
+            let at = entry.value.unwrap_or(entry.key);
+            problems.extend(default.and_then(|c| Problem::untrusted(at, &c)));
         }
         if (generator.is_none() || installed.is_some()) && !language_text.is_empty() {
             let declared = context.declares(&language_text);
@@ -1186,8 +1209,10 @@ fn semantic(analysis: &mut Analysis, context: &Context, read: Option<&ComlineTom
     }
 
     // `[doc] renderer`, when it names an installed one.
-    if let Some(Err(problem)) = analysis.component(Kind::Renderer, None, &["doc", "renderer"]) {
-        problems.push(problem);
+    match analysis.component(Kind::Renderer, None, &["doc", "renderer"]) {
+        Some(Ok((component, at))) => problems.extend(Problem::untrusted(at, &component)),
+        Some(Err(problem)) => problems.push(problem),
+        None => {}
     }
 
     // `wire` keys: declared somewhere in view.
@@ -1701,6 +1726,39 @@ mod tests {
         let doc = |name: &str| format!("[doc]\nrenderer = {{ name = \"{name}\" }}\n");
         assert_eq!(codes(&doc("acme/pages"), &rust_package()), vec![]);
         assert!(one(&doc("acme/rust")).1.contains("not a documentation renderer"));
+    }
+
+    #[test]
+    fn a_component_that_is_not_trusted_is_a_warning_where_it_is_used() {
+        let context = Context {
+            languages: vec![DeclaredLanguage {
+                language: "go".into(),
+                version: "1.21".into(),
+            }],
+            wire_entries: vec![],
+            ..rust_package()
+        };
+        let store = TestStore::new("comline-toml-trust");
+        store.generator("acme/go", "1.0.0", "go", "1.20");
+        store.renderer("acme/pages", "0.1.0");
+        let texts = [
+            "[[generate.target]]\nlanguage = \"go\"\ngenerator = { name = \"acme/go\" }\n",
+            // Nothing names it, and it's the one for its language.
+            "[[generate.target]]\nlanguage = \"go\"\n",
+            "[doc]\nrenderer = { name = \"acme/pages\" }\n",
+        ];
+        let untrusted = |text: &str| {
+            let mut found = codes(text, &context);
+            found.retain(|(code, _)| code == UNTRUSTED);
+            found.len()
+        };
+        for text in texts {
+            assert_eq!(untrusted(text), 0, "{text}");
+        }
+        store.trusted(|t| t.components.clear());
+        for text in texts {
+            assert_eq!(untrusted(text), 1, "{text}");
+        }
     }
 
     #[test]

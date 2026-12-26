@@ -19,7 +19,7 @@ A Language Server Protocol (LSP) implementation for [Comline](https://github.com
 - **Auto-Completion** - Context-aware code suggestions (keywords, primitives, user and imported types, `@annotation` keys, `use` paths); types from other files that aren't imported yet add their `use` line
 - **Semantic Tokens** - Comline syntax highlighting from a shared lexer
 - **Document Formatting** - `.ids` and `.idp`, with [comline-formatter](https://github.com/ComlineProject/formatter), the same as `comline fmt`, and the nearest `format.idf` or `comline-format.kdl` above the file. A broken config or two of its rules disagreeing is shown as an error; a file that doesn't parse is left alone
-- **Installed components** - Language versions and features are checked by the generators installed with `comline component add`, as they are for the CLI, and `comline.toml` completes their names. None is built in: a declared language whose generator is missing says what to install. The server only reads what the generator said when it was installed; it never runs one
+- **Installed components** - Language versions and features are checked by the generators installed with `comline component add`, as they are for the CLI, and `comline.toml` completes their names. None is built in: a declared language whose generator is missing says what to install, and a generator or renderer that you haven't trusted yet has a warning in `comline.toml` with the command that does. The server only reads what the generator said when it was installed; it never runs one
 
 ### 🚧 Next
 

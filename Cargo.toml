@@ -43,10 +43,10 @@ comline-core = { git = "https://github.com/ComlineProject/core", rev = "cdc21698
 # - for warning at a use a declared language can't generate. Only the
 # generators' `SUPPORT` tables are read; nothing is generated. No generator is
 # linked: their tables are in what `comline component` installed.
-comline-codegen = { git = "https://github.com/ComlineProject/generation", rev = "8002ec51cf464c9ac3ee63d9955064b8664da238" }
+comline-codegen = { git = "https://github.com/ComlineProject/generation", rev = "143cf8ea78ac41871a465686b4f4dffbbf489858" }
 # The components `comline component` installed, which generate what the CLI
 # generates here. Only their descriptions are read.
-comline-components = { git = "https://github.com/ComlineProject/generation", rev = "8002ec51cf464c9ac3ee63d9955064b8664da238" }
+comline-components = { git = "https://github.com/ComlineProject/generation", rev = "143cf8ea78ac41871a465686b4f4dffbbf489858" }
 semver = "1"
 
 # Document formatting, the same formatter `comline fmt` runs. Pinned to a
