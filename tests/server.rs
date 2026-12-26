@@ -6,11 +6,13 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
+use comline_codegen::protocol::Description;
+use comline_components::{Manifest, New, Store};
 use comline_language_server::version::{server_version, CORE_REV};
 use lsp_types::{PublishDiagnosticsParams, Url};
 use serde_json::{json, Value};
@@ -19,6 +21,33 @@ const BIN: &str = env!("CARGO_BIN_EXE_comline-lsp");
 
 /// How long the server gets for anything asked of it. Only a failure takes it.
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// What Comline's released generator for `language` says of itself.
+fn released(language: &str) -> Manifest {
+    let file = format!(
+        "{}/tests/fixtures/components/comline-gen-{language}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
+}
+
+/// Installs a generator that says this, in the store of the server at `root`.
+fn install(root: &Path, name: &str, description: Description) {
+    // Nothing runs it, so an empty module does, different for each.
+    let mut wasm = b"\0asm\x01\0\0\0\0".to_vec();
+    wasm.push(name.len() as u8 + 1);
+    wasm.push(name.len() as u8);
+    wasm.extend(name.as_bytes());
+    Store::at(root.join("components"))
+        .install(New {
+            name: name.parse().unwrap(),
+            wasm: &wasm,
+            description,
+            symbols: None,
+            source: None,
+        })
+        .unwrap();
+}
 
 /// A running server and the workspace folder it was started in, both gone with
 /// it.
@@ -43,6 +72,11 @@ impl Client {
             let path = root.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
+        }
+
+        for language in ["rust", "typescript"] {
+            let name = format!("comline/{language}");
+            install(&root, &name, released(language).description);
         }
 
         let mut server = Command::new(BIN)
@@ -450,9 +484,6 @@ fn a_language_is_declared_in_the_package_that_is_generated() {
 
 #[test]
 fn an_installed_generator_counts_while_the_server_runs() {
-    use comline_codegen::{protocol, Registry};
-    use comline_components::{New, Store};
-
     let config = app("code_generation = { languages = { go#1.21 = {} } }\n");
     let named = "[generate]\nwire = { \"comline.packed@1\" = \"packed.Format\" }\n\n\
                  [[generate.target]]\nlanguage = \"go\"\ngenerator = { name = \"acme/go\" }\n";
@@ -460,31 +491,40 @@ fn an_installed_generator_counts_while_the_server_runs() {
         "components",
         &[("app/config.idp", &config), ("app/comline.toml", named)],
     );
-    client.expect_diagnostics("app/config.idp", &["comline has no go generator"]);
+    client.expect_diagnostics("app/config.idp", &["there's no go generator installed"]);
     client.expect_diagnostics("app/comline.toml", &["`acme/go` isn't installed"]);
 
     // What the Rust generator says of itself, as one for Go.
-    let mut registry = Registry::new();
-    comline_codegen_rust::register(&mut registry);
-    let mut description = protocol::describe(&registry);
-    description.renderers.clear();
-    description.languages.truncate(1);
+    let mut description = released("rust").description;
     let go = &mut description.languages[0];
     go.id = "go".into();
     go.versions.floor = "1.20".into();
     go.versions.verified_up_to = "1.21".into();
-    Store::at(client.root.join("components"))
-        .install(New {
-            name: "acme/go".parse().unwrap(),
-            wasm: b"\0asm\x01\0\0\0",
-            description,
-            symbols: None,
-            source: None,
-        })
-        .unwrap();
+    install(&client.root, "acme/go", description);
 
     // A change to the package checks every open file again.
     client.did_change("app/config.idp", 2, &[&format!("{config}\n")]);
     client.expect_diagnostics("app/config.idp", &[]);
     client.expect_diagnostics("app/comline.toml", &[]);
+}
+
+/// Comline's own aren't built in either. Without one the package isn't wrong, and
+/// the diagnostic says what to run.
+#[test]
+fn comlines_own_generator_is_installed_too() {
+    let config = app("code_generation = { languages = { rust#1.70.0 = {} } }\n");
+    let mut client = Client::start("uninstalled", &[("app/config.idp", &config)]);
+    let store = client.root.join("components");
+    std::fs::remove_dir_all(&store).unwrap();
+    client.initialize();
+    client.notify("initialized", json!({}));
+    client.did_open("app/config.idp", &config);
+    client.expect_diagnostics(
+        "app/config.idp",
+        &["the Rust generator isn't installed - install it with `comline component add comline/rust`"],
+    );
+
+    install(&client.root, "comline/rust", released("rust").description);
+    client.did_change("app/config.idp", 2, &[&format!("{config}\n")]);
+    client.expect_diagnostics("app/config.idp", &["`rust#1.70.0` is older than the rust generator handles"]);
 }

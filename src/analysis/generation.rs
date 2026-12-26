@@ -11,11 +11,10 @@
 //! those checks are about one target, and `comline.toml` shows them
 //! (`comline_toml`), over the same schemas ([`request`]).
 //!
-//! The tables are the generators' own, proven by their conformance suite;
-//! nothing is generated here. An installed generator counts as it does for
-//! the CLI ([`components`]), by the tables it was installed with. A declared
-//! language that has no generator gets no feature warnings; its declaration gets an error,
-//! as `comline package build` refuses it.
+//! The tables are the installed generators' own ([`components`]), proven by their
+//! conformance suite; nothing is generated here. A declared language that has no
+//! generator gets no feature warnings. Its declaration gets an error, as `comline
+//! package build` refuses it, or a warning when it only has to be installed.
 
 use std::collections::BTreeMap;
 
@@ -36,7 +35,7 @@ use comline_core::schema::ir::package_wire::apply_package_wire;
 use comline_core::settings::{SettingsDict, SettingsSpans};
 use lsp_types::{Diagnostic, DiagnosticSeverity, SymbolKind};
 
-use crate::analysis::components;
+use crate::analysis::components::{self, Missing};
 use crate::analysis::diagnostics::lsp_severity;
 use crate::analysis::project::Project;
 use crate::analysis::source::DeclaredLanguage;
@@ -332,14 +331,17 @@ pub fn declaration_diagnostics(
         let resolved = match resolve(&declared.language, &declared.version) {
             Ok(resolved) => resolved,
             Err(Unresolved::UnknownLanguage { language }) => {
-                push(
-                    DiagnosticSeverity::ERROR,
-                    UNRESOLVED_TARGET,
-                    format!(
-                        "{} - `comline package build` can't check `{target}`, and refuses it",
-                        components::generators().missing(&language)
+                let (severity, message) = match components::generators().missing(&language) {
+                    Missing::NotInstalled(why) => (
+                        DiagnosticSeverity::WARNING,
+                        format!("{why}. Until then `{target}` isn't checked, and `comline package build` needs it"),
                     ),
-                );
+                    Missing::None(why) => (
+                        DiagnosticSeverity::ERROR,
+                        format!("{why} - `comline package build` can't check `{target}`, and refuses it"),
+                    ),
+                };
+                push(severity, UNRESOLVED_TARGET, message);
                 continue;
             }
             Err(e) => {
@@ -764,7 +766,7 @@ mod tests {
             found[0].2.contains("it needs `rust#1.85.0` or later"),
             "{found:?}"
         );
-        assert!(found[1].2.contains("has no python generator"), "{found:?}");
+        assert!(found[1].2.contains("no python generator"), "{found:?}");
         assert_eq!(
             declarations(
                 "        rust#1.85.0 = {}\n        typescript#5.4 = {}\n",
