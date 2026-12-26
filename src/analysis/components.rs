@@ -4,16 +4,48 @@
 //! names.
 //!
 //! Only what each answered when it was installed is read. Nothing is run,
-//! installed or downloaded from here. Where no store is known (the browser) and
-//! where nothing is installed, it's the built-in generators alone.
+//! installed or downloaded from here, and no generator is built in. Where there's
+//! no store to know of (the browser), whoever links this library says which
+//! generators it has ([`provide`]).
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use comline_codegen::protocol::check_description;
 use comline_codegen::Registry;
 use comline_components::{Error, Installed, Kind, Name, Store};
+
+/// The languages Comline releases a generator for, as they're declared: what a
+/// reader calls each, and its component. The CLI offers the same ones.
+const RELEASED: [(&str, &str, &str); 2] = [
+    ("rust", "Rust", "comline/rust"),
+    ("typescript", "TypeScript", "comline/typescript"),
+];
+
+static PROVIDED: OnceLock<Registry> = OnceLock::new();
+
+/// The generators that whoever links this library has itself, which count as
+/// built in: an installed one of Comline's takes the place of an older one. To
+/// call once, before anything is checked; later calls change nothing.
+pub fn provide(generators: Registry) {
+    let _ = PROVIDED.set(generators);
+}
+
+fn provided() -> &'static Registry {
+    #[cfg(test)]
+    PROVIDED.get_or_init(tests::released);
+    PROVIDED.get_or_init(Registry::new)
+}
+
+/// Why there's no generator for a language.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// Comline has one, which isn't installed: nothing's wrong with the package.
+    NotInstalled(String),
+    /// There's none to install, or several to choose from.
+    None(String),
+}
 
 /// The generators that nothing in `comline.toml` has to name.
 pub struct Generators {
@@ -24,17 +56,16 @@ pub struct Generators {
 }
 
 impl Generators {
-    fn read(store: Option<&Store>) -> Self {
-        let mut builtin = Registry::new();
-        comline_codegen_rust::register(&mut builtin);
-        comline_codegen_typescript::register(&mut builtin);
+    fn read(store: Option<&Store>, provided: &Registry) -> Self {
         let Some(store) = store else {
+            let mut registry = Registry::new();
+            provided.generators().for_each(|g| registry.register(*g));
             return Generators {
-                registry: builtin,
+                registry,
                 ambiguous: vec![],
             };
         };
-        let (registry, problems) = store.generators(&builtin);
+        let (registry, problems) = store.generators(provided);
         let mut ambiguous = Vec::new();
         for problem in problems {
             if let Error::Ambiguous { what, .. } = &problem {
@@ -51,14 +82,17 @@ impl Generators {
     }
 
     /// Why there's no generator for `language`.
-    pub fn missing(&self, language: &str) -> String {
-        self.ambiguous
-            .iter()
-            .find(|(l, _)| l.eq_ignore_ascii_case(language))
-            .map(|(_, why)| why.clone())
-            .unwrap_or_else(|| {
-                format!("comline has no {language} generator, built in or installed")
-            })
+    pub fn missing(&self, language: &str) -> Missing {
+        let is = |l: &str| l.eq_ignore_ascii_case(language);
+        if let Some((_, why)) = self.ambiguous.iter().find(|(l, _)| is(l)) {
+            return Missing::None(why.clone());
+        }
+        match RELEASED.iter().find(|(l, ..)| is(l)) {
+            Some((_, title, name)) => Missing::NotInstalled(format!(
+                "the {title} generator isn't installed - install it with `comline component add {name}`"
+            )),
+            None => Missing::None(format!("there's no {language} generator installed")),
+        }
     }
 }
 
@@ -80,7 +114,7 @@ pub fn generators() -> Arc<Generators> {
             return Arc::clone(generators);
         }
     }
-    let generators = Arc::new(Generators::read(store.as_ref()));
+    let generators = Arc::new(Generators::read(store.as_ref(), provided()));
     *last = Some((seen, Arc::clone(&generators)));
     generators
 }
@@ -146,9 +180,13 @@ fn find(
                 "`{name}` {version} isn't installed - installed: {}",
                 others.join(", ")
             )),
-            _ => Unusable::Missing(format!(
-                "`{name}` isn't installed - install it with `comline component add <file> --name {name}`"
-            )),
+            _ => {
+                let own = RELEASED.iter().any(|(.., own)| *own == name.as_str());
+                let from = if own { "" } else { " --from <repository>" };
+                Unusable::Missing(format!(
+                    "`{name}` isn't installed - install it with `comline component add {name}{from}`"
+                ))
+            }
         });
     };
     if found.manifest.kind != kind {
@@ -193,13 +231,33 @@ pub mod tests {
     use std::cell::RefCell;
 
     use comline_codegen::protocol::{self, Description};
-    use comline_components::New;
+    use comline_components::{Manifest, New};
 
     use super::*;
 
     thread_local! {
         /// This test's store. The one of whoever runs the tests is never read.
         pub static ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    }
+
+    /// What Comline's released generators say of themselves.
+    fn descriptions() -> [Manifest; 2] {
+        [
+            include_str!("../../tests/fixtures/components/comline-gen-rust.json"),
+            include_str!("../../tests/fixtures/components/comline-gen-typescript.json"),
+        ]
+        .map(|json| serde_json::from_str(json).unwrap())
+    }
+
+    /// Comline's released generators, which every test here has.
+    pub fn released() -> Registry {
+        let root = std::env::temp_dir().join(format!("comline-lsp-released-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = TestStore(Store::at(root));
+        for manifest in descriptions() {
+            store.install(manifest.name.as_str(), manifest.description);
+        }
+        store.0.generators(&Registry::new()).0
     }
 
     /// An empty store, which this test's thread uses until this is dropped.
@@ -233,14 +291,11 @@ pub mod tests {
             self.0.install(new).unwrap()
         }
 
-        /// A generator that says it's the built-in Rust one, for `language`,
+        /// A generator that says what Comline's Rust one does, for `language`,
         /// from `floor` on.
         pub fn generator(&self, name: &str, version: &str, language: &str, floor: &str) {
-            let mut registry = Registry::new();
-            comline_codegen_rust::register(&mut registry);
-            let mut description = protocol::describe(&registry);
-            description.renderers.clear();
-            description.languages.truncate(1);
+            let [rust, _] = descriptions();
+            let mut description = rust.description;
             let info = &mut description.languages[0];
             info.id = language.into();
             info.version = version.into();
@@ -265,7 +320,9 @@ pub mod tests {
 
     impl Drop for TestStore {
         fn drop(&mut self) {
-            ROOT.set(None);
+            if ROOT.with_borrow(|root| root.as_deref() == Some(self.0.root())) {
+                ROOT.set(None);
+            }
             let _ = std::fs::remove_dir_all(self.0.root());
         }
     }
@@ -295,12 +352,28 @@ pub mod tests {
     #[test]
     fn why_a_language_has_no_generator() {
         let store = TestStore::new("missing");
-        assert!(generators().missing("go").contains("has no go generator"));
+        let why = |generators: &Generators, language| match generators.missing(language) {
+            Missing::None(why) => why,
+            other => panic!("{other:?}"),
+        };
+        assert!(why(&generators(), "go").contains("no go generator"));
         store.generator("acme/go", "1.0.0", "go", "1.20");
         store.generator("other/go", "1.0.0", "go", "1.20");
-        let why = generators().missing("go");
-        assert!(why.contains("`acme/go`, `other/go`"), "{why}");
+        let several = why(&generators(), "go");
+        assert!(several.contains("`acme/go`, `other/go`"), "{several}");
         assert_eq!(floor("go"), None);
+
+        let none = Generators::read(Some(&Store::at(store.0.root())), &Registry::new());
+        for (language, command) in [
+            ("rust", "comline component add comline/rust`"),
+            ("TypeScript", "comline component add comline/typescript`"),
+        ] {
+            let missing = none.missing(language);
+            assert!(
+                matches!(&missing, Missing::NotInstalled(why) if why.contains(command)),
+                "{missing:?}"
+            );
+        }
     }
 
     #[test]
@@ -326,7 +399,7 @@ pub mod tests {
         ));
         assert!(matches!(
             wrong(Kind::Generator, "acme/rust", Some("1.0.0")),
-            Unusable::Missing(why) if why.contains("comline component add <file> --name acme/rust")
+            Unusable::Missing(why) if why.contains("comline component add acme/rust --from <repository>")
         ));
         assert_eq!(
             wrong(Kind::Generator, "acme/go", Some("2.0.0")),

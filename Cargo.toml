@@ -41,15 +41,13 @@ toml_edit = { version = "0.22", default-features = false, features = ["parse"] }
 comline-core = { git = "https://github.com/ComlineProject/core", rev = "cdc216989edeca90938ae4a02983d1f6547227bc" }
 # What each generator supports, feature by feature (`comline_codegen::features`)
 # - for warning at a use a declared language can't generate. Only the
-# generators' `SUPPORT` tables are read; nothing is generated. Pinned to the
-# same commits as the CLI, so a build has one `comline-codegen`.
-comline-codegen = { git = "https://github.com/ComlineProject/generation", rev = "62e452bf4d3eee0d556170210cc6f1d7a50bf51f" }
+# generators' `SUPPORT` tables are read; nothing is generated. No generator is
+# linked: their tables are in what `comline component` installed.
+comline-codegen = { git = "https://github.com/ComlineProject/generation", rev = "8002ec51cf464c9ac3ee63d9955064b8664da238" }
 # The components `comline component` installed, which generate what the CLI
 # generates here. Only their descriptions are read.
-comline-components = { git = "https://github.com/ComlineProject/generation", rev = "62e452bf4d3eee0d556170210cc6f1d7a50bf51f" }
+comline-components = { git = "https://github.com/ComlineProject/generation", rev = "8002ec51cf464c9ac3ee63d9955064b8664da238" }
 semver = "1"
-comline-codegen-rust = { git = "https://github.com/ComlineProject/comline-rust", rev = "a966bd84e856d237d3fea251d0ecb15559d5db2c" }
-comline-codegen-typescript = { git = "https://github.com/ComlineProject/comline-typescript", rev = "d65e425545841849bd54512f9f10db4f1902573f" }
 
 # Document formatting, the same formatter `comline fmt` runs. Pinned to a
 # rev on the same `comline-core` rev as above, so there's one core.

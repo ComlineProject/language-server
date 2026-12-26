@@ -1,0 +1,264 @@
+{
+  "manifest": 1,
+  "kind": "generator",
+  "name": "comline/rust",
+  "version": "0.1.0",
+  "hash": "blake3:b00cfa3acef92eb9803519c01395728669530b84076775da78a335f405d5f9ed",
+  "symbols": "blake3:1182a27ac1f678f1a0abb1560556a2b7f852bd213ec4e6c38fc3e18ee26d7e14",
+  "source": "blake3:d827c78328948ca380654c62593d603d170f405e7744c9316a30bbb82867b672",
+  "description": {
+    "languages": [
+      {
+        "id": "rust",
+        "ext": "rs",
+        "version": "0.1.0",
+        "versions": {
+          "floor": "1.85.0",
+          "changes": [],
+          "verified_up_to": "1.99",
+          "forward_compatible": true
+        },
+        "support": [
+          {
+            "feature": "structs",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "enums",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "optional-fields",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "arrays",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "fixed-arrays",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "large-fixed-arrays-nested",
+            "state": "unsupported",
+            "note": "a fixed array over 32 elements renders only as a struct or error field's own, non-optional type (serde's derive stops at 32)",
+            "tracking": "comline-rust#146",
+            "since": null
+          },
+          {
+            "feature": "unions",
+            "state": "unsupported",
+            "note": "Rust has no anonymous sum type to render one as",
+            "tracking": "comline-rust#51",
+            "since": null
+          },
+          {
+            "feature": "type-aliases",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "constants",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "protocols",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "errors",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "throws",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "validators",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "imports",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "nested-namespaces",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "lib-mode",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "external-std",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "linked-dependencies",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "validate-on-decode",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "envelope-jsonrpc",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "handshake-none",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "envelope-call3",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "handshake-2",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "connections",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "async",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "format-packed",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "format-json",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "format-msgpack",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "bounds",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "chars",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          }
+        ],
+        "docs": {
+          "connections": "https://comlineproject.github.io/docs/languages/rust/connections/#when-theyre-generated"
+        }
+      }
+    ],
+    "protocols": [
+      0,
+      0
+    ],
+    "ir_formats": [
+      3
+    ],
+    "renderers": []
+  },
+  "archives": {
+    "component": {
+      "file": "comline-gen-rust.tar.gz",
+      "size": 598308,
+      "sha256": "c9d6626488c9f64f2201898d2317ff1452ae23ca9a2683a49d9690d20cc72f5a"
+    },
+    "symbols": {
+      "file": "comline-gen-rust-symbols.tar.gz",
+      "size": 5270553,
+      "sha256": "ddd57f5476017efc962cd4265f999693cacb152f6e6c304763c744bcbf9d8a04"
+    },
+    "source": {
+      "file": "comline-gen-rust-source.tar.xz",
+      "size": 16945500,
+      "sha256": "aeeae9750cc781d233b8c5883798bf3d29234f6b81bd9f576e8ab144d1426e3f"
+    }
+  }
+}

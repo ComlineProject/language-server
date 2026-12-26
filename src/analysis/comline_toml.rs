@@ -33,7 +33,7 @@ use serde_json::{json, Value as Json};
 use toml_edit::{ImDocument, Item, TableLike, Value};
 
 use crate::analysis::diagnostics::lsp_severity;
-use crate::analysis::components::{self, Unusable};
+use crate::analysis::components::{self, Missing, Unusable};
 use crate::analysis::generation;
 use crate::analysis::source::{self, DeclaredLanguage, ProjectSource};
 use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
@@ -1112,6 +1112,7 @@ fn semantic(analysis: &mut Analysis, context: &Context, read: Option<&ComlineTom
             }
             let version = raised.or_else(|| declared.map(|d| d.version.clone()));
             if let Some(version) = version {
+                let mut severity = DiagnosticSeverity::ERROR;
                 let refused = match &installed {
                     Some(component) => {
                         let manifest = &component.manifest;
@@ -1126,13 +1127,22 @@ fn semantic(analysis: &mut Analysis, context: &Context, read: Option<&ComlineTom
                     None => match generation::resolve(&language_text, &version) {
                         Ok(_) => None,
                         Err(Unresolved::UnknownLanguage { language }) => {
-                            Some(components::generators().missing(&language))
+                            Some(match components::generators().missing(&language) {
+                                Missing::NotInstalled(why) => {
+                                    severity = DiagnosticSeverity::WARNING;
+                                    why
+                                }
+                                Missing::None(why) => why,
+                            })
                         }
                         Err(e) => Some(e.to_string()),
                     },
                 };
                 if let Some(refused) = refused {
-                    problems.push(Problem::error(at, LANG_VERSION, refused));
+                    problems.push(Problem {
+                        severity,
+                        ..Problem::error(at, LANG_VERSION, refused)
+                    });
                 }
             }
         }
@@ -1705,7 +1715,7 @@ mod tests {
         };
         let text = "[[generate.target]]\nlanguage = \"go\"\n";
         let found = codes(text, &context);
-        assert!(found[0].1.contains("has no go generator"), "{found:?}");
+        assert!(found[0].1.contains("no go generator"), "{found:?}");
         let store = TestStore::new("comline-toml-default");
         store.generator("acme/go", "1.0.0", "go", "1.20");
         assert_eq!(codes(text, &context), vec![]);

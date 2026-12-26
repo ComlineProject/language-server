@@ -1,0 +1,490 @@
+{
+  "manifest": 1,
+  "kind": "generator",
+  "name": "comline/typescript",
+  "version": "0.1.0",
+  "hash": "blake3:4ad41d69679ae8635ee05485024acdee49fd217b45e3f68d640ccc9a190bbe7c",
+  "symbols": "blake3:867eaccc6b9a8bc6ba607070e94c78fb5c8466082b2b5d60e6714ebd5d6b3627",
+  "source": "blake3:d161176b6d7eb8c779475ea7387b3f71ba0916f450c72e772358e8c606f1b60d",
+  "description": {
+    "languages": [
+      {
+        "id": "ts",
+        "ext": "ts",
+        "version": "0.1.0",
+        "versions": {
+          "floor": "5.0",
+          "changes": [],
+          "verified_up_to": "5.9",
+          "forward_compatible": false
+        },
+        "support": [
+          {
+            "feature": "structs",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "enums",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "optional-fields",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "arrays",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "fixed-arrays",
+            "state": "partial",
+            "note": "rendered as `T[]`: the length isn't part of the type",
+            "tracking": "comline-typescript#184",
+            "since": null
+          },
+          {
+            "feature": "large-fixed-arrays-nested",
+            "state": "partial",
+            "note": "rendered as `T[]`: the length isn't part of the type",
+            "tracking": "comline-typescript#184",
+            "since": null
+          },
+          {
+            "feature": "unions",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "type-aliases",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "constants",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "protocols",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "errors",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "throws",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "validators",
+            "state": "ignored",
+            "note": "the types are generated; the checks aren't run yet",
+            "tracking": "core#96",
+            "since": null
+          },
+          {
+            "feature": "validate-on-decode",
+            "state": "ignored",
+            "note": "no checks are generated to run on decode yet",
+            "tracking": "core#96",
+            "since": null
+          },
+          {
+            "feature": "imports",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "nested-namespaces",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "lib-mode",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "external-std",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "linked-dependencies",
+            "state": "unsupported",
+            "note": "a dependency is inlined: no npm package of its own to depend on yet",
+            "tracking": "generation#175",
+            "since": null
+          },
+          {
+            "feature": "envelope-jsonrpc",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "handshake-none",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "envelope-call3",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "handshake-2",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "connections",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "async",
+            "state": "ignored",
+            "note": "handlers and senders always return Promises: the output is async either way",
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "format-packed",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "format-json",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "format-msgpack",
+            "state": "unsupported",
+            "note": "`@comline/runtime` has no MessagePack codec yet",
+            "tracking": "comline-typescript#182",
+            "since": null
+          },
+          {
+            "feature": "bounds",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "chars",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          }
+        ],
+        "docs": {
+          "connections": "https://comlineproject.github.io/docs/languages/typescript/connections/#when-theyre-generated"
+        }
+      },
+      {
+        "id": "typescript",
+        "ext": "ts",
+        "version": "0.1.0",
+        "versions": {
+          "floor": "5.0",
+          "changes": [],
+          "verified_up_to": "5.9",
+          "forward_compatible": false
+        },
+        "support": [
+          {
+            "feature": "structs",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "enums",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "optional-fields",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "arrays",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "fixed-arrays",
+            "state": "partial",
+            "note": "rendered as `T[]`: the length isn't part of the type",
+            "tracking": "comline-typescript#184",
+            "since": null
+          },
+          {
+            "feature": "large-fixed-arrays-nested",
+            "state": "partial",
+            "note": "rendered as `T[]`: the length isn't part of the type",
+            "tracking": "comline-typescript#184",
+            "since": null
+          },
+          {
+            "feature": "unions",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "type-aliases",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "constants",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "protocols",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "errors",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "throws",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "validators",
+            "state": "ignored",
+            "note": "the types are generated; the checks aren't run yet",
+            "tracking": "core#96",
+            "since": null
+          },
+          {
+            "feature": "validate-on-decode",
+            "state": "ignored",
+            "note": "no checks are generated to run on decode yet",
+            "tracking": "core#96",
+            "since": null
+          },
+          {
+            "feature": "imports",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "nested-namespaces",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "lib-mode",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "external-std",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "linked-dependencies",
+            "state": "unsupported",
+            "note": "a dependency is inlined: no npm package of its own to depend on yet",
+            "tracking": "generation#175",
+            "since": null
+          },
+          {
+            "feature": "envelope-jsonrpc",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "handshake-none",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "envelope-call3",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "handshake-2",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "connections",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "async",
+            "state": "ignored",
+            "note": "handlers and senders always return Promises: the output is async either way",
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "format-packed",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "format-json",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "format-msgpack",
+            "state": "unsupported",
+            "note": "`@comline/runtime` has no MessagePack codec yet",
+            "tracking": "comline-typescript#182",
+            "since": null
+          },
+          {
+            "feature": "bounds",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          },
+          {
+            "feature": "chars",
+            "state": "supported",
+            "note": null,
+            "tracking": null,
+            "since": null
+          }
+        ],
+        "docs": {
+          "connections": "https://comlineproject.github.io/docs/languages/typescript/connections/#when-theyre-generated"
+        }
+      }
+    ],
+    "protocols": [
+      0,
+      0
+    ],
+    "ir_formats": [
+      3
+    ],
+    "renderers": []
+  },
+  "archives": {
+    "component": {
+      "file": "comline-gen-typescript.tar.gz",
+      "size": 481651,
+      "sha256": "f6ca985534c4aaa366dfd94248114ff2680ba34228a9f6a80be16294d5d6ea64"
+    },
+    "symbols": {
+      "file": "comline-gen-typescript-symbols.tar.gz",
+      "size": 4320570,
+      "sha256": "38a7268ed92fbabea2162dce31cffb0ba3457aea8fbd6d18d2aaf65a3c3e1912"
+    },
+    "source": {
+      "file": "comline-gen-typescript-source.tar.xz",
+      "size": 16515048,
+      "sha256": "14365c0547daa57ca2ac1396a7b0c505902da80192c97b2d75e837ecc7cd02fd"
+    }
+  }
+}
