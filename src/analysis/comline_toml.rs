@@ -11,15 +11,16 @@
 //! On top of the shape, what only the package can say: the languages
 //! `config.idp` declares, the versions this build's generators handle, the
 //! wire entries a visible package declares and the ones the package uses, and
-//! whether a `generator` path is a file (an installed component, `{ name =
-//! "acme/go" }`, isn't looked up yet). Nothing here ever runs a generator.
+//! whether a `generator` is a file or an installed component. Nothing here ever runs a generator.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use comline_codegen::checks;
 use comline_codegen::config::{self, ComlineToml};
-use comline_codegen::protocol::WireMapping;
+use comline_codegen::protocol::{only_language, select, WireMapping};
+use comline_codegen::Unresolved;
+use comline_components::{Installed, Kind};
 use comline_core::wire::{official, WireKind, WireMapping as Suggested};
 use comline_core::package::config::ir::frozen::FrozenUnit as ConfigUnit;
 use comline_core::schema::idl::annotations;
@@ -32,6 +33,7 @@ use serde_json::{json, Value as Json};
 use toml_edit::{ImDocument, Item, TableLike, Value};
 
 use crate::analysis::diagnostics::lsp_severity;
+use crate::analysis::components::{self, Unusable};
 use crate::analysis::generation;
 use crate::analysis::source::{self, DeclaredLanguage, ProjectSource};
 use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
@@ -50,7 +52,7 @@ pub const MOVED_KEY: &str = "comline-toml::moved-key";
 pub const INVALID: &str = "comline-toml::invalid";
 /// A language `config.idp` doesn't declare.
 pub const UNDECLARED_LANGUAGE: &str = "comline-toml::undeclared-language";
-/// A version no generator in this build handles.
+/// A version its generator doesn't handle, or a language without one.
 pub const LANG_VERSION: &str = "comline-toml::lang-version";
 /// A `wire` key no visible package declares.
 pub const UNDECLARED_WIRE_ENTRY: &str = "comline-toml::undeclared-wire-entry";
@@ -58,6 +60,8 @@ pub const UNDECLARED_WIRE_ENTRY: &str = "comline-toml::undeclared-wire-entry";
 pub const UNMAPPED_WIRE_ENTRY: &str = "comline-toml::unmapped-wire-entry";
 /// A `generator` path that isn't a file.
 pub const GENERATOR_PATH: &str = "comline-toml::generator-path";
+/// An installed component that is named and isn't there, or can't be used.
+pub const COMPONENT: &str = "comline-toml::component";
 /// A `package` that isn't a directory with a `config.idp`.
 pub const PACKAGE_PATH: &str = "comline-toml::package-path";
 /// A `[generate.target.dependency.<name>]` that configures what isn't
@@ -333,6 +337,48 @@ impl Analysis {
         self.entries
             .iter()
             .find(|e| e.target == Some(target) && e.path.len() == 3 && e.path[2] == key)
+    }
+
+    /// The installed component that `key` names, `{ name = "acme/go" }`, at
+    /// `path` in the target block `target`. The error is at the part that's
+    /// wrong. `None` when it names none, or no store is known.
+    fn component(
+        &self,
+        kind: Kind,
+        target: Option<usize>,
+        path: &[&str],
+    ) -> Option<Result<Installed, Problem>> {
+        let part = |key: &str| {
+            self.entries.iter().find(|e| {
+                e.target == target
+                    && e.path.split_last().is_some_and(|(k, p)| k == key && p == path)
+            })
+        };
+        let name = part("name")?;
+        let version = part("version");
+        let at = |e: &Entry| e.value.unwrap_or(e.key);
+        let error = |e: &Entry, code, message| Problem::error(at(e), code, message);
+        // One that isn't a string was reported already.
+        let written = match version {
+            Some(version) => Some((version, version.text.as_deref()?)),
+            None => None,
+        };
+        let found = components::named(kind, name.text.as_deref()?, written.map(|(_, v)| v))?;
+        Some(found.map_err(|e| match e {
+            Unusable::Name(why) => error(name, BAD_VALUE, why),
+            Unusable::Version(why) => error(version.unwrap_or(name), BAD_VALUE, why),
+            Unusable::MissingVersion(why) => error(version.unwrap_or(name), COMPONENT, why),
+            Unusable::Missing(why) | Unusable::Component(why) => error(name, COMPONENT, why),
+        }))
+    }
+
+    /// [`Analysis::component`] for the `generator` of target block `target`.
+    fn target_component(&self, target: usize) -> Option<Result<Installed, Problem>> {
+        self.component(
+            Kind::Generator,
+            Some(target),
+            &["generate", "target", "generator"],
+        )
     }
 }
 
@@ -1016,9 +1062,26 @@ fn semantic(analysis: &mut Analysis, context: &Context, read: Option<&ComlineTom
             }
         }
 
-        // The version, for a built-in generator only: an external one says
-        // what it handles itself, and is never run to ask.
-        if generator.is_none() && !language_text.is_empty() {
+        // The version, unless the generator is a file: that says what it
+        // handles itself, and is never run to ask. An installed one said so
+        // when it was installed.
+        let installed = match analysis.target_component(index) {
+            Some(Ok(component)) => Some(component),
+            Some(Err(problem)) => {
+                problems.push(problem);
+                None
+            }
+            None => None,
+        };
+        let mut language_text = language_text;
+        if let (Some(component), true) = (&installed, language_text.is_empty()) {
+            let manifest = &component.manifest;
+            match only_language(manifest.name.as_str(), &manifest.description) {
+                Ok(one) => language_text = one,
+                Err(e) => problems.push(Problem::error(block.header, INVALID, e)),
+            }
+        }
+        if (generator.is_none() || installed.is_some()) && !language_text.is_empty() {
             let declared = context.declares(&language_text);
             let raised = lang_version.and_then(|e| e.text.clone());
             let at = lang_version
@@ -1049,8 +1112,27 @@ fn semantic(analysis: &mut Analysis, context: &Context, read: Option<&ComlineTom
             }
             let version = raised.or_else(|| declared.map(|d| d.version.clone()));
             if let Some(version) = version {
-                if let Err(e) = generation::resolve(&language_text, &version) {
-                    problems.push(Problem::error(at, LANG_VERSION, e.to_string()));
+                let refused = match &installed {
+                    Some(component) => {
+                        let manifest = &component.manifest;
+                        select(
+                            manifest.name.as_str(),
+                            &manifest.description,
+                            &language_text,
+                            &version,
+                        )
+                        .err()
+                    }
+                    None => match generation::resolve(&language_text, &version) {
+                        Ok(_) => None,
+                        Err(Unresolved::UnknownLanguage { language }) => {
+                            Some(components::generators().missing(&language))
+                        }
+                        Err(e) => Some(e.to_string()),
+                    },
+                };
+                if let Some(refused) = refused {
+                    problems.push(Problem::error(at, LANG_VERSION, refused));
                 }
             }
         }
@@ -1091,6 +1173,11 @@ fn semantic(analysis: &mut Analysis, context: &Context, read: Option<&ComlineTom
                 ));
             }
         }
+    }
+
+    // `[doc] renderer`, when it names an installed one.
+    if let Some(Err(problem)) = analysis.component(Kind::Renderer, None, &["doc", "renderer"]) {
+        problems.push(problem);
     }
 
     // `wire` keys: declared somewhere in view.
@@ -1288,8 +1375,8 @@ fn generation_problems(
             .or(section_async);
         let language_entry = block.and_then(|i| analysis.target_value(i, "language"));
 
-        // The generator's own page on connections: a built-in one's only,
-        // since an external generator is never run to ask.
+        // The page on connections of the generator used where none is named:
+        // one that's a file is never run to ask.
         let version = block
             .and_then(|i| analysis.target_value(i, "lang_version"))
             .and_then(|e| e.text.clone())
@@ -1375,6 +1462,7 @@ pub fn describe_wire_entry(entry: &KnownWireEntry) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis::components::tests::TestStore;
     use lsp_types::NumberOrString;
 
     fn codes(text: &str, context: &Context) -> Vec<(String, String)> {
@@ -1559,6 +1647,71 @@ mod tests {
             assert_eq!(found[0].0, code);
             assert!(found[0].1.contains(why), "{found:?}");
         }
+    }
+
+    #[test]
+    fn a_named_component_is_checked_against_what_is_installed() {
+        let store = TestStore::new("comline-toml");
+        store.generator("acme/rust", "1.0.0", "rust", "1.90.0");
+        store.renderer("acme/pages", "0.1.0");
+        let target = |rest: &str| format!("[[generate.target]]\n{rest}\n");
+        let one = |text: &str| {
+            let mut found = codes(text, &rust_package());
+            assert_eq!(found.len(), 1, "{found:?}");
+            found.remove(0)
+        };
+
+        let raised = "language = \"rust\"\nlang_version = \"1.91.0\"\n";
+        let text = target(&format!("{raised}generator = {{ name = \"acme/rust\" }}"));
+        assert_eq!(codes(&text, &rust_package()), vec![]);
+        // Its own floor, above what config.idp declares, with the language
+        // written or taken from it.
+        for language in ["language = \"rust\"\n", ""] {
+            let text = target(&format!("{language}generator = {{ name = \"acme/rust\" }}"));
+            let (code, why) = one(&text);
+            assert_eq!(code, LANG_VERSION);
+            assert!(why.contains("acme/rust") && why.contains("1.90.0"), "{why}");
+        }
+
+        for (component, code, why) in [
+            ("name = \"rust\"", BAD_VALUE, "isn't a component's name"),
+            ("name = \"acme/go\"", COMPONENT, "`acme/go` isn't installed"),
+            ("name = \"acme/pages\"", COMPONENT, "not a generator"),
+            (
+                "name = \"acme/rust\", version = \"2.0.0\"",
+                COMPONENT,
+                "installed: 1.0.0",
+            ),
+        ] {
+            let found = one(&target(&format!("{raised}generator = {{ {component} }}")));
+            assert_eq!(found.0, code, "{found:?}");
+            assert!(found.1.contains(why), "{found:?}");
+        }
+
+        let doc = |name: &str| format!("[doc]\nrenderer = {{ name = \"{name}\" }}\n");
+        assert_eq!(codes(&doc("acme/pages"), &rust_package()), vec![]);
+        assert!(one(&doc("acme/rust")).1.contains("not a documentation renderer"));
+    }
+
+    #[test]
+    fn an_installed_generator_is_the_default_for_its_language() {
+        let context = Context {
+            languages: vec![DeclaredLanguage {
+                language: "go".into(),
+                version: "1.21".into(),
+            }],
+            wire_entries: vec![],
+            ..rust_package()
+        };
+        let text = "[[generate.target]]\nlanguage = \"go\"\n";
+        let found = codes(text, &context);
+        assert!(found[0].1.contains("has no go generator"), "{found:?}");
+        let store = TestStore::new("comline-toml-default");
+        store.generator("acme/go", "1.0.0", "go", "1.20");
+        assert_eq!(codes(text, &context), vec![]);
+        store.generator("other/go", "1.0.0", "go", "1.20");
+        let found = codes(text, &context);
+        assert!(found[0].1.contains("`acme/go`, `other/go`"), "{found:?}");
     }
 
     #[test]

@@ -46,6 +46,8 @@ impl Client {
         }
 
         let mut server = Command::new(BIN)
+            // Not what whoever runs the tests has installed.
+            .env("COMLINE_COMPONENTS", root.join("components"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -442,4 +444,47 @@ fn a_language_is_declared_in_the_package_that_is_generated() {
         changes[0]["newText"].to_string().contains("typescript#"),
         "{actions}"
     );
+}
+
+// ---- What `comline component` installed
+
+#[test]
+fn an_installed_generator_counts_while_the_server_runs() {
+    use comline_codegen::{protocol, Registry};
+    use comline_components::{New, Store};
+
+    let config = app("code_generation = { languages = { go#1.21 = {} } }\n");
+    let named = "[generate]\nwire = { \"comline.packed@1\" = \"packed.Format\" }\n\n\
+                 [[generate.target]]\nlanguage = \"go\"\ngenerator = { name = \"acme/go\" }\n";
+    let mut client = Client::open(
+        "components",
+        &[("app/config.idp", &config), ("app/comline.toml", named)],
+    );
+    client.expect_diagnostics("app/config.idp", &["comline has no go generator"]);
+    client.expect_diagnostics("app/comline.toml", &["`acme/go` isn't installed"]);
+
+    // What the Rust generator says of itself, as one for Go.
+    let mut registry = Registry::new();
+    comline_codegen_rust::register(&mut registry);
+    let mut description = protocol::describe(&registry);
+    description.renderers.clear();
+    description.languages.truncate(1);
+    let go = &mut description.languages[0];
+    go.id = "go".into();
+    go.versions.floor = "1.20".into();
+    go.versions.verified_up_to = "1.21".into();
+    Store::at(client.root.join("components"))
+        .install(New {
+            name: "acme/go".parse().unwrap(),
+            wasm: b"\0asm\x01\0\0\0",
+            description,
+            symbols: None,
+            source: None,
+        })
+        .unwrap();
+
+    // A change to the package checks every open file again.
+    client.did_change("app/config.idp", 2, &[&format!("{config}\n")]);
+    client.expect_diagnostics("app/config.idp", &[]);
+    client.expect_diagnostics("app/comline.toml", &[]);
 }

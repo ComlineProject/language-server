@@ -2,6 +2,7 @@
 //! [`analysis::comline_toml`](crate::analysis::comline_toml).
 
 
+use comline_components::Kind;
 use lsp_types::{
     CodeAction, CodeActionDisabled, CodeActionKind, CodeActionOrCommand, CodeActionParams,
     CompletionItem, CompletionItemKind, Hover, HoverContents, InsertTextFormat,
@@ -10,7 +11,7 @@ use lsp_types::{
 use serde_json::Value as Json;
 
 use crate::analysis::comline_toml::{self as toml, Context, KnownWireEntry};
-use crate::analysis::generation;
+use crate::analysis::{components, generation};
 use crate::handlers::markdown;
 use crate::util::{
     byte_range_to_lsp_range, code_only, file_edit, matching_brace, position_to_offset,
@@ -150,14 +151,13 @@ pub fn completion(text: &str, position: Position, context: &Context) -> Vec<Comp
         }
         // A value.
         path.push(key.to_string());
-        // Inside `{ ... }` on this line: the table's keys, and nothing for
-        // their values.
+        // Inside `{ ... }` on this line: the table's keys, and which
+        // installed component.
         if let Some((_, inside)) = rest.rsplit_once('{').filter(|(_, r)| !r.contains('}')) {
             let tail = inside.rsplit(',').next().unwrap_or_default();
-            return if tail.contains('=') {
-                vec![]
-            } else {
-                key_items(toml::keys_at(&path))
+            return match tail.split_once('=') {
+                Some((key, value)) => component_items(&path, key.trim(), value, inside),
+                None => key_items(toml::keys_at(&path)),
             };
         }
         if key == "language" || (path.len() == 2 && key == "only") {
@@ -203,6 +203,41 @@ pub fn completion(text: &str, position: Position, context: &Context) -> Vec<Comp
     let mut keys = toml::keys_at(&path);
     keys.retain(|(k, _)| !path.is_empty() || k == "generate");
     key_items(keys)
+}
+
+/// The installed components to name in a `generator` or `[doc] renderer` at
+/// `path`, or the versions of the one that `inside`, its braces' content, names.
+fn component_items(path: &[String], key: &str, value: &str, inside: &str) -> Vec<CompletionItem> {
+    let kind = match path.last().map(String::as_str) {
+        Some("generator") => Kind::Generator,
+        Some("renderer") => Kind::Renderer,
+        _ => return vec![],
+    };
+    let found = match key {
+        "name" => components::installed_names(kind),
+        "version" => inside
+            .split(',')
+            .filter_map(|part| part.split_once('='))
+            .find(|(key, _)| key.trim() == "name")
+            .map(|(_, name)| components::installed_versions(name.trim().trim_matches('"')))
+            .unwrap_or_default(),
+        _ => vec![],
+    };
+    let quoted = value.contains('"');
+    found
+        .into_iter()
+        .map(|found| CompletionItem {
+            insert_text: Some(if quoted {
+                found.clone()
+            } else {
+                format!("\"{found}\"")
+            }),
+            label: found,
+            kind: Some(CompletionItemKind::MODULE),
+            detail: Some("installed".into()),
+            ..Default::default()
+        })
+        .collect()
 }
 
 /// One item per key, with its description.
@@ -415,6 +450,7 @@ mod tests {
     use super::*;
     use lsp_types::Documentation;
     use crate::analysis::comline_toml::{diagnostics, KnownWireEntry};
+    use crate::analysis::components::tests::TestStore;
     use crate::analysis::source::DeclaredLanguage;
     use comline_core::wire::{WireKind, WireMapping as Suggested};
     use lsp_types::{
@@ -518,6 +554,14 @@ mod tests {
         assert_eq!(labels(&at("{ ")), ["name", "version"]);
         assert_eq!(labels(&at("{ name = \"acme/go\", ")), ["name", "version"]);
         assert!(at("{ name = \"").is_empty());
+        let store = TestStore::new("completion");
+        store.generator("acme/go", "1.0.0", "go", "1.20");
+        store.generator("acme/go", "1.1.0", "go", "1.20");
+        store.renderer("acme/pages", "0.1.0");
+        assert_eq!(labels(&at("{ name = \"")), ["acme/go"]);
+        assert_eq!(at("{ name = ")[0].insert_text.as_deref(), Some("\"acme/go\""));
+        let versions = at("{ name = \"acme/go\", version = \"");
+        assert_eq!(labels(&versions), ["1.1.0", "1.0.0"]);
         assert!(at("{ name = \"acme/go\" }").is_empty());
 
         let text = "[[generate.target]]\ngenerator = { name = \"acme/go\" }\n";

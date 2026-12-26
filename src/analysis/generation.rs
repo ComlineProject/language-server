@@ -12,19 +12,19 @@
 //! (`comline_toml`), over the same schemas ([`request`]).
 //!
 //! The tables are the generators' own, proven by their conformance suite;
-//! nothing is generated here. A declared language this build has no
-//! generator for gets no feature warnings; its declaration gets an error,
+//! nothing is generated here. An installed generator counts as it does for
+//! the CLI ([`components`]), by the tables it was installed with. A declared
+//! language that has no generator gets no feature warnings; its declaration gets an error,
 //! as `comline package build` refuses it.
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 
 use comline_codegen::docs::{self, Topic};
 use comline_codegen::features::{self, Feature, Options, State, Support};
 use comline_codegen::protocol::WireMapping;
 use comline_codegen::targets;
 use comline_codegen::{
-    checks, GenerateRequest, Mode, PackageMeta, Registry, Resolved, TargetLanguage, Unresolved,
+    checks, GenerateRequest, Mode, PackageMeta, Resolved, TargetLanguage, Unresolved,
 };
 use comline_core::diagnostics::Diagnostic as CoreDiagnostic;
 use comline_core::package::config::ir::frozen as config;
@@ -36,6 +36,7 @@ use comline_core::schema::ir::package_wire::apply_package_wire;
 use comline_core::settings::{SettingsDict, SettingsSpans};
 use lsp_types::{Diagnostic, DiagnosticSeverity, SymbolKind};
 
+use crate::analysis::components;
 use crate::analysis::diagnostics::lsp_severity;
 use crate::analysis::project::Project;
 use crate::analysis::source::DeclaredLanguage;
@@ -53,25 +54,16 @@ pub const BELOW_DEPENDENCY: &str = "generation::below-dependency";
 /// `comline package build` warns under, and settings can raise the same way.
 pub use comline_codegen::targets::UNVERIFIED_VERSION;
 
-fn registry() -> &'static Registry {
-    static REGISTRY: OnceLock<Registry> = OnceLock::new();
-    REGISTRY.get_or_init(|| {
-        let mut registry = Registry::new();
-        comline_codegen_rust::register(&mut registry);
-        comline_codegen_typescript::register(&mut registry);
-        registry
-    })
-}
-
 /// The generator for `language#version`, as `comline package build` resolves it.
 pub fn resolve(language: &str, version: &str) -> Result<Resolved, Unresolved> {
-    registry().resolve(language, version)
+    components::generators().registry.resolve(language, version)
 }
 
-/// The oldest version this build's generator for `language` handles - what
-/// `comline package new` scaffolds - or `None` when this build has none.
+/// The oldest version the generator for `language` handles - what `comline
+/// package new` scaffolds - or `None` when there's none.
 pub fn floor(language: &str) -> Option<&'static str> {
-    registry()
+    components::generators()
+        .registry
         .targets()
         .into_iter()
         .find(|t| t.name.eq_ignore_ascii_case(language))
@@ -127,7 +119,7 @@ pub fn feature_diagnostics(
 }
 
 /// The page the generator for `language#version` names for its connections
-/// (`Topic::Connections`), if this build has the generator and it has one.
+/// (`Topic::Connections`), if there is such a generator and it has one.
 pub fn connections_doc(language: &str, version: &str) -> Option<&'static str> {
     let resolved = resolve(language, version).ok()?;
     docs::link(resolved.generator.docs, Topic::Connections)
@@ -343,7 +335,10 @@ pub fn declaration_diagnostics(
                 push(
                     DiagnosticSeverity::ERROR,
                     UNRESOLVED_TARGET,
-                    format!("this build of comline has no {language} generator - `comline package build` can't check `{target}`, and refuses it"),
+                    format!(
+                        "{} - `comline package build` can't check `{target}`, and refuses it",
+                        components::generators().missing(&language)
+                    ),
                 );
                 continue;
             }
@@ -402,7 +397,7 @@ fn entry_range(manifest: &str, target: &str) -> (usize, usize) {
 /// Markdown summarising the generator for `language#version`: the versions
 /// it handles, then what it doesn't support, what it only partly does, and
 /// what it ignores at that version - everything else is supported. Why it
-/// can't generate it, when it can't; `None` when this build has no such
+/// can't generate it, when it can't; `None` when there's no such
 /// generator.
 pub fn summary(language: &str, version: &str) -> Option<String> {
     let resolved = match resolve(language, version) {

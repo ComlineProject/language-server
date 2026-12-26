@@ -1,0 +1,345 @@
+//! The generators and documentation renderers `comline component` installed, as
+//! `comline generation` and `comline package build` use them: the generator for
+//! each language where nothing names one, and the component `comline.toml`
+//! names.
+//!
+//! Only what each answered when it was installed is read. Nothing is run,
+//! installed or downloaded from here. Where no store is known (the browser) and
+//! where nothing is installed, it's the built-in generators alone.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+use comline_codegen::protocol::check_description;
+use comline_codegen::Registry;
+use comline_components::{Error, Installed, Kind, Name, Store};
+
+/// The generators that nothing in `comline.toml` has to name.
+pub struct Generators {
+    pub registry: Registry,
+    /// The languages that several installed components offer, and Comline has
+    /// no generator for.
+    ambiguous: Vec<(String, String)>,
+}
+
+impl Generators {
+    fn read(store: Option<&Store>) -> Self {
+        let mut builtin = Registry::new();
+        comline_codegen_rust::register(&mut builtin);
+        comline_codegen_typescript::register(&mut builtin);
+        let Some(store) = store else {
+            return Generators {
+                registry: builtin,
+                ambiguous: vec![],
+            };
+        };
+        let (registry, problems) = store.generators(&builtin);
+        let mut ambiguous = Vec::new();
+        for problem in problems {
+            if let Error::Ambiguous { what, .. } = &problem {
+                ambiguous.push((what.clone(), problem.to_string()));
+            } else {
+                // The CLI says so too, and doesn't use that one either.
+                tracing::warn!("{problem}");
+            }
+        }
+        Generators {
+            registry,
+            ambiguous,
+        }
+    }
+
+    /// Why there's no generator for `language`.
+    pub fn missing(&self, language: &str) -> String {
+        self.ambiguous
+            .iter()
+            .find(|(l, _)| l.eq_ignore_ascii_case(language))
+            .map(|(_, why)| why.clone())
+            .unwrap_or_else(|| {
+                format!("comline has no {language} generator, built in or installed")
+            })
+    }
+}
+
+/// What the store looked like when it was read.
+type Seen = Option<(PathBuf, Option<SystemTime>)>;
+
+/// The generators as they are now. The store is read again when something was
+/// installed or removed: its directory's time changes with either.
+pub fn generators() -> Arc<Generators> {
+    static LAST: Mutex<Option<(Seen, Arc<Generators>)>> = Mutex::new(None);
+
+    let store = store();
+    let seen: Seen = store
+        .as_ref()
+        .map(|s| (s.root().to_path_buf(), changed(s.root())));
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((when, generators)) = &*last {
+        if *when == seen && !seen.as_ref().is_some_and(|(_, time)| recent(*time)) {
+            return Arc::clone(generators);
+        }
+    }
+    let generators = Arc::new(Generators::read(store.as_ref()));
+    *last = Some((seen, Arc::clone(&generators)));
+    generators
+}
+
+fn changed(root: &Path) -> Option<SystemTime> {
+    std::fs::metadata(root).and_then(|m| m.modified()).ok()
+}
+
+/// Whether another change could still get the same time, as file systems count
+/// it.
+fn recent(time: Option<SystemTime>) -> bool {
+    time.is_some_and(|t| t.elapsed().map_or(true, |age| age < Duration::from_secs(2)))
+}
+
+/// The store, if there's one to know of.
+fn store() -> Option<Store> {
+    #[cfg(test)]
+    let root = tests::ROOT.with_borrow(|root| root.clone());
+    #[cfg(not(test))]
+    let root = comline_components::default_root();
+    root.map(Store::at)
+}
+
+/// Which part of a `{ name = "...", version = "..." }` is wrong, and how.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unusable {
+    /// It isn't a name.
+    Name(String),
+    /// It isn't a version.
+    Version(String),
+    /// None is installed under this name.
+    Missing(String),
+    /// Another version is, not this one.
+    MissingVersion(String),
+    /// It's installed, but can't do this.
+    Component(String),
+}
+
+/// The installed component `name`, of `kind`: exactly `version`, else the newest
+/// one. `None` when no store is known, so nothing can be said about it.
+pub fn named(kind: Kind, name: &str, version: Option<&str>) -> Option<Result<Installed, Unusable>> {
+    let store = store()?;
+    Some(find(&store, kind, name, version))
+}
+
+fn find(
+    store: &Store,
+    kind: Kind,
+    name: &str,
+    version: Option<&str>,
+) -> Result<Installed, Unusable> {
+    let name: Name = name.parse().map_err(Unusable::Name)?;
+    let version = version
+        .map(|v| {
+            semver::Version::parse(v)
+                .map_err(|e| Unusable::Version(format!("`{v}` isn't a component's version: {e}")))
+        })
+        .transpose()?;
+    let Some(found) = store.find(&name, version.as_ref()) else {
+        let others = versions(store, name.as_str());
+        return Err(match version {
+            Some(version) if !others.is_empty() => Unusable::MissingVersion(format!(
+                "`{name}` {version} isn't installed - installed: {}",
+                others.join(", ")
+            )),
+            _ => Unusable::Missing(format!(
+                "`{name}` isn't installed - install it with `comline component add <file> --name {name}`"
+            )),
+        });
+    };
+    if found.manifest.kind != kind {
+        let (is, not) = match kind {
+            Kind::Generator => ("documentation renderer", "generator"),
+            Kind::Renderer => ("generator", "documentation renderer"),
+        };
+        return Err(Unusable::Component(format!("`{name}` is a {is}, not a {not}")));
+    }
+    check_description(name.as_str(), &found.manifest.description).map_err(Unusable::Component)?;
+    Ok(found)
+}
+
+fn versions(store: &Store, name: &str) -> Vec<String> {
+    let mut components = store.list().components;
+    components.retain(|c| c.manifest.name.as_str() == name);
+    components
+        .iter()
+        .map(|c| c.manifest.version.to_string())
+        .collect()
+}
+
+/// The names of the installed components of `kind`.
+pub fn installed_names(kind: Kind) -> Vec<String> {
+    let mut components = store().map(|s| s.list().components).unwrap_or_default();
+    components.retain(|c| c.manifest.kind == kind);
+    let mut names: Vec<String> = components
+        .iter()
+        .map(|c| c.manifest.name.to_string())
+        .collect();
+    names.dedup();
+    names
+}
+
+/// The installed versions of the component `name`, the newest first.
+pub fn installed_versions(name: &str) -> Vec<String> {
+    store().map(|s| versions(&s, name)).unwrap_or_default()
+}
+
+#[cfg(test)]
+pub mod tests {
+    use std::cell::RefCell;
+
+    use comline_codegen::protocol::{self, Description};
+    use comline_components::New;
+
+    use super::*;
+
+    thread_local! {
+        /// This test's store. The one of whoever runs the tests is never read.
+        pub static ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    }
+
+    /// An empty store, which this test's thread uses until this is dropped.
+    pub struct TestStore(Store);
+
+    impl TestStore {
+        pub fn new(test: &str) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("comline-lsp-components-{test}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            ROOT.set(Some(root.clone()));
+            TestStore(Store::at(root))
+        }
+
+        fn install(&self, name: &str, description: Description) -> Installed {
+            // Different for each, as a file is: its hash is what it's kept by.
+            let version = description.languages.iter().map(|l| &l.version);
+            let version = version.chain(description.renderers.iter().map(|r| &r.version));
+            let section = format!("{name} {}", version.collect::<Vec<_>>()[0]);
+            let mut wasm = b"\0asm\x01\0\0\0\0".to_vec();
+            wasm.push(section.len() as u8 + 1);
+            wasm.push(section.len() as u8);
+            wasm.extend(section.as_bytes());
+            let new = New {
+                name: name.parse().unwrap(),
+                wasm: &wasm,
+                description,
+                symbols: None,
+                source: None,
+            };
+            self.0.install(new).unwrap()
+        }
+
+        /// A generator that says it's the built-in Rust one, for `language`,
+        /// from `floor` on.
+        pub fn generator(&self, name: &str, version: &str, language: &str, floor: &str) {
+            let mut registry = Registry::new();
+            comline_codegen_rust::register(&mut registry);
+            let mut description = protocol::describe(&registry);
+            description.renderers.clear();
+            description.languages.truncate(1);
+            let info = &mut description.languages[0];
+            info.id = language.into();
+            info.version = version.into();
+            info.versions.floor = floor.into();
+            self.install(name, description);
+        }
+
+        pub fn renderer(&self, name: &str, version: &str) {
+            let mut description = protocol::describe(&Registry::new());
+            description.renderers = vec![serde_json::from_value(serde_json::json!({
+                "id": "pages", "model_versions": [1], "version": version, "sites": false,
+            }))
+            .unwrap()];
+            self.install(name, description);
+        }
+
+        fn remove(&self, name: &str) {
+            let found = self.0.find(&name.parse().unwrap(), None).unwrap();
+            self.0.remove(&found).unwrap();
+        }
+    }
+
+    impl Drop for TestStore {
+        fn drop(&mut self) {
+            ROOT.set(None);
+            let _ = std::fs::remove_dir_all(self.0.root());
+        }
+    }
+
+    fn floor(language: &str) -> Option<String> {
+        let generators = generators();
+        let mut targets = generators.registry.targets().into_iter();
+        targets
+            .find(|t| t.name == language)
+            .map(|t| t.version.to_string())
+    }
+
+    #[test]
+    fn what_is_installed_counts_without_a_restart() {
+        let builtin = floor("rust");
+        let store = TestStore::new("restart");
+        assert_eq!(floor("rust"), builtin);
+        assert_eq!(floor("go"), None);
+        store.generator("acme/go", "1.0.0", "go", "1.20");
+        store.generator("comline/rust", "99.0.0", "rust", "1.99.0");
+        assert_eq!(floor("go").as_deref(), Some("1.20"));
+        assert_eq!(floor("rust").as_deref(), Some("1.99.0"));
+        store.remove("comline/rust");
+        assert_eq!(floor("rust"), builtin);
+    }
+
+    #[test]
+    fn why_a_language_has_no_generator() {
+        let store = TestStore::new("missing");
+        assert!(generators().missing("go").contains("has no go generator"));
+        store.generator("acme/go", "1.0.0", "go", "1.20");
+        store.generator("other/go", "1.0.0", "go", "1.20");
+        let why = generators().missing("go");
+        assert!(why.contains("`acme/go`, `other/go`"), "{why}");
+        assert_eq!(floor("go"), None);
+    }
+
+    #[test]
+    fn a_named_component_is_found_or_says_what_is_wrong() {
+        let find = |kind, name, version| named(kind, name, version).unwrap();
+        assert!(named(Kind::Generator, "acme/go", None).is_none(), "no store");
+        let store = TestStore::new("named");
+        store.generator("acme/go", "1.0.0", "go", "1.20");
+        store.generator("acme/go", "1.1.0", "go", "1.20");
+        store.renderer("acme/pages", "0.1.0");
+
+        let newest = find(Kind::Generator, "acme/go", None).unwrap();
+        assert_eq!(newest.manifest.version.to_string(), "1.1.0");
+        let exact = find(Kind::Generator, "acme/go", Some("1.0.0")).unwrap();
+        assert_eq!(exact.manifest.version.to_string(), "1.0.0");
+        assert!(find(Kind::Renderer, "acme/pages", None).is_ok());
+
+        let wrong = |kind, name, version| find(kind, name, version).unwrap_err();
+        assert!(matches!(wrong(Kind::Generator, "go", None), Unusable::Name(_)));
+        assert!(matches!(
+            wrong(Kind::Generator, "acme/go", Some("1")),
+            Unusable::Version(_)
+        ));
+        assert!(matches!(
+            wrong(Kind::Generator, "acme/rust", Some("1.0.0")),
+            Unusable::Missing(why) if why.contains("comline component add <file> --name acme/rust")
+        ));
+        assert_eq!(
+            wrong(Kind::Generator, "acme/go", Some("2.0.0")),
+            Unusable::MissingVersion(
+                "`acme/go` 2.0.0 isn't installed - installed: 1.1.0, 1.0.0".into()
+            )
+        );
+        assert_eq!(
+            wrong(Kind::Generator, "acme/pages", None),
+            Unusable::Component("`acme/pages` is a documentation renderer, not a generator".into())
+        );
+        assert_eq!(installed_names(Kind::Generator), ["acme/go"]);
+        assert_eq!(installed_names(Kind::Renderer), ["acme/pages"]);
+        assert_eq!(installed_versions("acme/go"), ["1.1.0", "1.0.0"]);
+    }
+}
