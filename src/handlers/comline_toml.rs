@@ -150,6 +150,16 @@ pub fn completion(text: &str, position: Position, context: &Context) -> Vec<Comp
         }
         // A value.
         path.push(key.to_string());
+        // Inside `{ ... }` on this line: the table's keys, and nothing for
+        // their values.
+        if let Some((_, inside)) = rest.rsplit_once('{').filter(|(_, r)| !r.contains('}')) {
+            let tail = inside.rsplit(',').next().unwrap_or_default();
+            return if tail.contains('=') {
+                vec![]
+            } else {
+                key_items(toml::keys_at(&path))
+            };
+        }
         if key == "language" || (path.len() == 2 && key == "only") {
             return context
                 .languages
@@ -190,9 +200,14 @@ pub fn completion(text: &str, position: Position, context: &Context) -> Vec<Comp
     if matches!(path.last().map(String::as_str), Some("wire")) {
         return wire_items(context, language.as_deref(), false);
     }
-    toml::keys_at(&path)
-        .into_iter()
-        .filter(|(k, _)| !(path.is_empty() && k != "generate"))
+    let mut keys = toml::keys_at(&path);
+    keys.retain(|(k, _)| !path.is_empty() || k == "generate");
+    key_items(keys)
+}
+
+/// One item per key, with its description.
+fn key_items(keys: Vec<(String, String)>) -> Vec<CompletionItem> {
+    keys.into_iter()
         .map(|(key, doc)| CompletionItem {
             label: key.clone(),
             kind: Some(CompletionItemKind::PROPERTY),
@@ -311,8 +326,10 @@ pub fn code_actions(
             .entry_at(offset)
             .filter(|e| e.path.last().is_some_and(|k| k == "generator"))
         {
-            let written = entry.text.clone().unwrap_or_default();
-            actions.push(CodeActionOrCommand::CodeAction(check_generator(&written)));
+            // An installed component was checked when it was added.
+            if let Some(written) = &entry.text {
+                actions.push(CodeActionOrCommand::CodeAction(check_generator(written)));
+            }
         }
     }
     actions
@@ -489,6 +506,25 @@ mod tests {
         );
         assert_eq!(labels(&items), ["collect", "first"]);
         assert_eq!(items[0].insert_text.as_deref(), Some("collect"));
+    }
+
+    #[test]
+    fn an_installed_generator_completes_and_hovers() {
+        let at = |generator: &str| {
+            let text = format!("[[generate.target]]\ngenerator = {generator}");
+            let end = Position::new(1, 12 + generator.len() as u32);
+            completion(&text, end, &context())
+        };
+        assert_eq!(labels(&at("{ ")), ["name", "version"]);
+        assert_eq!(labels(&at("{ name = \"acme/go\", ")), ["name", "version"]);
+        assert!(at("{ name = \"").is_empty());
+        assert!(at("{ name = \"acme/go\" }").is_empty());
+
+        let text = "[[generate.target]]\ngenerator = { name = \"acme/go\" }\n";
+        let name = hover_text(text, Position::new(1, 15));
+        assert!(name.contains("installed under"), "{name}");
+        let generator = hover_text(text, Position::new(1, 2));
+        assert!(generator.contains("installed\ncomponent"), "{generator}");
     }
 
     #[test]
@@ -712,5 +748,7 @@ mod tests {
             .contains("never runs a native generator"));
         let at = Range::new(Position::new(1, 2), Position::new(1, 2));
         assert!(code_actions(text, &uri, &params(at, vec![]), None).is_empty());
+        let installed = "[[generate.target]]\ngenerator = { name = \"acme/go\" }\n";
+        assert!(code_actions(installed, &uri, &params(at, vec![]), None).is_empty());
     }
 }
