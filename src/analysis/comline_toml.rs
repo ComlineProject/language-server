@@ -11,7 +11,8 @@
 //! On top of the shape, what only the package can say: the languages
 //! `config.idp` declares, the versions this build's generators handle, the
 //! wire entries a visible package declares and the ones the package uses, and
-//! whether a `generator` path is a file. Nothing here ever runs a generator.
+//! whether a `generator` path is a file (an installed component, `{ name =
+//! "acme/go" }`, isn't looked up yet). Nothing here ever runs a generator.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -471,12 +472,28 @@ pub fn deref(mut node: &Json) -> &Json {
     }
 }
 
+/// `node`, or of a value of several types (`generator`: a path, or `{ name =
+/// "acme/go" }`), its table.
+fn table_of(node: &Json) -> &Json {
+    let node = deref(node);
+    node.get("anyOf")
+        .or_else(|| node.get("oneOf"))
+        .and_then(Json::as_array)
+        .and_then(|branches| {
+            branches
+                .iter()
+                .map(deref)
+                .find(|b| b.get("type").and_then(Json::as_str) == Some("object"))
+        })
+        .unwrap_or(node)
+}
+
 /// The schema of the value at `path` (keys from the root; `target` is an
 /// array, so its element), and of its key's own entry, for its description.
 pub fn schema_at(path: &[String]) -> Option<&'static Json> {
     let mut node = schema();
     for key in path {
-        let here = deref(node);
+        let here = table_of(node);
         node = match here.get("properties").and_then(|p| p.get(key.as_str())) {
             Some(property) => property,
             None => match here.get("additionalProperties") {
@@ -505,7 +522,7 @@ pub fn keys_at(path: &[String]) -> Vec<(String, String)> {
     let Some(node) = schema_at(path) else {
         return vec![];
     };
-    let node = deref(node);
+    let node = table_of(node);
     let node = node.get("items").map(deref).unwrap_or(node);
     node.get("properties")
         .and_then(Json::as_object)
@@ -655,6 +672,8 @@ impl Walk<'_, '_> {
         let candidates = closest(key, &names);
         let place = if parent.is_empty() {
             "at the top level".to_string()
+        } else if let (Some(_), Some(within @ [_, ..])) = (target, parent.get(2..)) {
+            format!("in the target's `{}`", within.join("."))
         } else if target.is_some() {
             "in `[[generate.target]]`".to_string()
         } else {
@@ -1036,24 +1055,25 @@ fn semantic(analysis: &mut Analysis, context: &Context, read: Option<&ComlineTom
             }
         }
 
-        // `timeout` limits an external generator.
+        // `timeout` limits the `generator` named.
         if let Some(timeout) = analysis.target_value(index, "timeout") {
             if generator.is_none() {
                 problems.push(Problem::error(
                     timeout.key,
                     INVALID,
                     format!(
-                        "target `{language_text}`: `timeout` limits an external `generator`, and this target uses the \
-                         built-in one"
+                        "target `{language_text}`: `timeout` limits the `generator` a target names, and this one \
+                         names none"
                     ),
                 ));
             }
         }
 
-        // The `generator` path; only looked at, never run.
-        if let (Some(entry), Some(dir)) = (generator, &context.base_dir) {
-            let written = entry.text.clone().unwrap_or_default();
-            let path = dir.join(&written);
+        // The `generator` path; only looked at, never run. An installed
+        // component is a table, with no path to look at.
+        let path = generator.and_then(|e| Some((e, e.text.as_deref()?)));
+        if let (Some((entry, written)), Some(dir)) = (path, &context.base_dir) {
+            let path = dir.join(written);
             let message = match std::fs::metadata(&path) {
                 Ok(m) if m.is_file() => None,
                 Ok(_) => Some(format!("`generator = \"{written}\"` isn't a file ({})", path.display())),
@@ -1506,7 +1526,39 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0]
             .1
-            .contains("`timeout` limits an external `generator`"));
+            .contains("`timeout` limits the `generator` a target names"));
+    }
+
+    #[test]
+    fn an_installed_generator_is_a_table_not_a_path() {
+        let mut context = rust_package();
+        context.base_dir = Some(std::env::temp_dir());
+        let block = |generator: &str| {
+            format!(
+                "[[generate.target]]\nlanguage = \"rust\"\nlang_version = \"nightly\"\ntimeout = 5\n\
+                 generator = {generator}\n"
+            )
+        };
+        for generator in [
+            "{ name = \"acme/rust\" }",
+            "{ name = \"acme/rust\", version = \"0.2.0\" }",
+        ] {
+            assert_eq!(codes(&block(generator), &context), vec![]);
+        }
+        for (generator, code, why) in [
+            ("{ version = \"0.2.0\" }", INVALID, "this needs `name`"),
+            (
+                "{ name = \"acme/rust\", versoin = \"0.2.0\" }",
+                UNKNOWN_KEY,
+                "unknown key `versoin` in the target's `generator` - did you mean `version`?",
+            ),
+            ("5", WRONG_TYPE, "should be a string or a table"),
+        ] {
+            let found = codes(&block(generator), &context);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].0, code);
+            assert!(found[0].1.contains(why), "{found:?}");
+        }
     }
 
     #[test]

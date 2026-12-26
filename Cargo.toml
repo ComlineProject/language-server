@@ -43,9 +43,9 @@ comline-core = { git = "https://github.com/ComlineProject/core", rev = "cdc21698
 # - for warning at a use a declared language can't generate. Only the
 # generators' `SUPPORT` tables are read; nothing is generated. Pinned to the
 # same commits as the CLI, so a build has one `comline-codegen`.
-comline-codegen = { git = "https://github.com/ComlineProject/generation", rev = "c9f9be349cd8c020ca0bd681d9a5351e367f1eaa" }
-comline-codegen-rust = { git = "https://github.com/ComlineProject/comline-rust", rev = "325ca15f72bfa7a2201c62d390a8d080e731720d" }
-comline-codegen-typescript = { git = "https://github.com/ComlineProject/comline-typescript", rev = "efe17cf69ccc9a5c1fc4f25b1b1492c1fe1d6cd6" }
+comline-codegen = { git = "https://github.com/ComlineProject/generation", rev = "62e452bf4d3eee0d556170210cc6f1d7a50bf51f" }
+comline-codegen-rust = { git = "https://github.com/ComlineProject/comline-rust", rev = "a966bd84e856d237d3fea251d0ecb15559d5db2c" }
+comline-codegen-typescript = { git = "https://github.com/ComlineProject/comline-typescript", rev = "d65e425545841849bd54512f9f10db4f1902573f" }
 
 # Document formatting, the same formatter `comline fmt` runs. Pinned to a
 # rev on the same `comline-core` rev as above, so there's one core.
