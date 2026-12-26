@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime};
 
 use comline_codegen::protocol::check_description;
 use comline_codegen::Registry;
+use comline_components::trust::{self, Standing, Trusted};
 use comline_components::{Error, Installed, Kind, Name, Store};
 
 /// The languages Comline releases a generator for, as they're declared: what a
@@ -136,6 +137,54 @@ fn store() -> Option<Store> {
     #[cfg(not(test))]
     let root = comline_components::default_root();
     root.map(Store::at)
+}
+
+/// The file that says what the user trusts, if there's one to know of.
+fn trust_file() -> Option<PathBuf> {
+    #[cfg(test)]
+    return tests::ROOT.with_borrow(|root| root.as_ref().map(|r| r.join("trust.json")));
+    #[cfg(not(test))]
+    trust::default_file()
+}
+
+/// Why `comline generation` and `comline doc` ask before they use `component`, or
+/// refuse to where nobody can answer, and what to run about it. `None` when they
+/// just use it.
+pub fn untrusted(component: &Installed) -> Option<String> {
+    let trusted = Trusted::read(&trust_file()?)
+        // The CLI says so too, with what to do.
+        .inspect_err(|e| tracing::warn!("{e}"))
+        .ok()?;
+    if trusted.standing(component) != Standing::Unsafe {
+        return None;
+    }
+    let (name, version) = (&component.manifest.name, &component.manifest.version);
+    Some(if let Some(file) = &component.linked {
+        format!(
+            "`{name}` is linked to a build, and not by you - if it's yours, link it again with \
+             `comline component link {} --name {name}`",
+            file.display()
+        )
+    } else if name.is_official() {
+        format!(
+            "`{name}` {version} has a name of Comline's own, but wasn't downloaded from Comline - \
+             `comline component add {name}` makes sure of it"
+        )
+    } else {
+        format!(
+            "`{name}` {version} isn't trusted on this machine yet, and what it writes runs in your \
+             programs - once you've looked at who makes it, `comline component trust {name}` \
+             trusts this version"
+        )
+    })
+}
+
+/// The installed component that generates `language` where nothing names one.
+pub fn default_generator(language: &str) -> Option<Installed> {
+    let provided = provided().generators().find(|g| g.language == language);
+    let version = provided.and_then(|g| semver::Version::parse(g.version).ok());
+    // Several to choose from is reported as such.
+    store()?.default_generator(language, version.as_ref()).ok()?
 }
 
 /// Which part of a `{ name = "...", version = "..." }` is wrong, and how.
@@ -281,14 +330,26 @@ pub mod tests {
             wasm.push(section.len() as u8 + 1);
             wasm.push(section.len() as u8);
             wasm.extend(section.as_bytes());
+            let name: Name = name.parse().unwrap();
             let new = New {
-                name: name.parse().unwrap(),
+                repository: trust::own_repository(&name),
+                name,
                 wasm: &wasm,
                 description,
                 symbols: None,
                 source: None,
             };
-            self.0.install(new).unwrap()
+            let installed = self.0.install(new).unwrap();
+            self.trusted(|t| t.components.extend([(&installed.manifest).into()]));
+            installed
+        }
+
+        /// Changes what's trusted, which everything installed here is at first.
+        pub fn trusted(&self, change: impl FnOnce(&mut Trusted)) {
+            let file = self.0.root().join("trust.json");
+            let mut trusted = Trusted::read(&file).unwrap();
+            change(&mut trusted);
+            trusted.write(&file).unwrap();
         }
 
         /// A generator that says what Comline's Rust one does, for `language`,
@@ -347,6 +408,41 @@ pub mod tests {
         assert_eq!(floor("rust").as_deref(), Some("1.99.0"));
         store.remove("comline/rust");
         assert_eq!(floor("rust"), builtin);
+    }
+
+    #[test]
+    fn what_is_not_trusted_says_what_to_run() {
+        let store = TestStore::new("trust");
+        store.generator("acme/go", "1.0.0", "go", "1.20");
+        store.generator("comline/rust", "99.0.0", "rust", "1.99.0");
+        let find = |name| named(Kind::Generator, name, None).unwrap().unwrap();
+        assert_eq!(untrusted(&find("acme/go")), None);
+
+        store.trusted(|t| t.components.clear());
+        let why = untrusted(&find("acme/go")).unwrap();
+        assert!(why.contains("`comline component trust acme/go`"), "{why}");
+        assert_eq!(untrusted(&find("comline/rust")), None);
+
+        // A file with a name of Comline's own.
+        let mut file = find("comline/rust");
+        file.manifest.repository = None;
+        let why = untrusted(&file).unwrap();
+        assert!(why.contains("`comline component add comline/rust`"), "{why}");
+
+        // A build that the store links, and the user didn't.
+        let description = find("acme/go").manifest.description;
+        let build = Path::new("go.wasm");
+        let linked = store.0.link("me/go".parse().unwrap(), build, b"", description);
+        let linked = linked.unwrap();
+        let why = untrusted(&linked).unwrap();
+        assert!(why.contains("--name me/go`"), "{why}");
+        let place = linked.linked.clone().unwrap();
+        store.trusted(|t| t.links.extend([("me/go".into(), place)]));
+        assert_eq!(untrusted(&linked), None);
+
+        // What can't be read isn't a reason to say anything here.
+        std::fs::write(store.0.root().join("trust.json"), "{").unwrap();
+        assert_eq!(untrusted(&find("acme/go")), None);
     }
 
     #[test]
