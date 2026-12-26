@@ -1091,4 +1091,26 @@ mod tests {
         let err = manifest_error(&manifest, None).expect("comline.handshake@1 takes none");
         assert!(err.contains("takes no parameters"), "{err}");
     }
+
+    /// What `comline generation pin` writes in a language's entry.
+    #[test]
+    fn a_language_can_name_the_generator_it_was_proven_with() {
+        let manifest = |generator: &str| {
+            format!(
+                "congregation app\nspecification_version = 1\n\
+                 code_generation = {{\n    languages = {{\n        \
+                 rust#1.85.0 = {{\n            generator = {{ {generator} }}\n        }}\n    }}\n}}\n"
+            )
+        };
+        let named = "name = \"comline/rust\" version = \"0.1.0\"";
+        let whole = manifest(&format!("{named} hash = \"blake3:{}\"", "0a".repeat(32)));
+        assert_eq!(manifest_error(&whole, None), None);
+        let languages = declared_languages(&whole);
+        assert_eq!(languages.len(), 1);
+        assert_eq!(languages[0].language, "rust");
+        assert_eq!(languages[0].version, "1.85.0");
+
+        let err = manifest_error(&manifest(named), None).expect("the hash is missing");
+        assert!(err.contains("needs a `hash`"), "{err}");
+    }
 }
