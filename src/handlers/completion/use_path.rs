@@ -369,7 +369,7 @@ fn edit(range: Range, new_text: &str) -> CompletionTextEdit {
     })
 }
 
-pub(super) fn trigger_suggest() -> Command {
+pub(in crate::handlers) fn trigger_suggest() -> Command {
     Command {
         title: "Suggest".to_string(),
         command: "editor.action.triggerSuggest".to_string(),

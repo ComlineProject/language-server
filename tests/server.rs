@@ -538,3 +538,63 @@ fn comlines_own_generator_is_installed_too() {
     client.did_change("app/config.idp", 2, &[&format!("{config}\n")]);
     client.expect_diagnostics("app/config.idp", &["`rust#1.70.0` is older than the rust generator handles"]);
 }
+
+#[test]
+fn a_formatter_config_is_read_by_the_formatter() {
+    let config = "extends = \"shared.idf\"\nindent = tab\n";
+    let mut client = Client::open(
+        "format-config",
+        &[
+            ("app/config.idp", &app("")),
+            ("app/src/api.ids", "struct A {\n    x: bool\n}\n"),
+            ("app/format.idf", config),
+        ],
+    );
+    // Not as a schema, and what it extends isn't there.
+    client.expect_diagnostics(
+        "app/format.idf",
+        &["can't read `shared.idf`", "`indent` has no preset `tab`"],
+    );
+    client.expect_diagnostics("app/src/api.ids", &[]);
+
+    // It is now, and the editor says so.
+    std::fs::write(client.root.join("app/shared.idf"), "max_width = 80\n").unwrap();
+    let shared = client.uri("app/shared.idf");
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": shared, "type": 1}]}),
+    );
+    client.expect_diagnostics("app/format.idf", &["`indent` has no preset `tab`"]);
+
+    let hover = client.ask_at("textDocument/hover", "app/format.idf", 1, 2);
+    let hover = hover["contents"]["value"].as_str().unwrap();
+    assert!(hover.starts_with("**`indent`**"), "{hover}");
+    let values = client.ask_at("textDocument/completion", "app/format.idf", 1, 9);
+    let values: Vec<&str> = values
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(values, ["spaces", "tabs"]);
+
+    // Nothing a schema has.
+    let uri = client.uri("app/format.idf");
+    for (method, params) in [
+        ("documentSymbol", json!({})),
+        ("semanticTokens/full", json!({})),
+        ("formatting", json!({"options": {"tabSize": 4, "insertSpaces": true}})),
+        (
+            "codeAction",
+            json!({
+                "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 12}},
+                "context": {"diagnostics": []},
+            }),
+        ),
+    ] {
+        let mut params = params;
+        params["textDocument"] = json!({"uri": uri});
+        let answer = client.ask(&format!("textDocument/{method}"), params);
+        assert_eq!(answer, Value::Null, "{method}");
+    }
+}

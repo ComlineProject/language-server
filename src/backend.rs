@@ -5,6 +5,7 @@ use std::sync::{Arc, RwLock};
 
 //
 use crate::analysis::comline_toml::{self, is_comline_toml};
+use crate::analysis::format_config::{self, is_format_config};
 use crate::analysis::imports::namespace_of;
 use crate::analysis::names::Names;
 use crate::analysis::project::Project;
@@ -257,10 +258,10 @@ fn is_idp(uri: &Url) -> bool {
     uri.path().ends_with(".idp")
 }
 
-/// Whether `uri` is a `.ids` schema: neither a `.idp` nor a `comline.toml`,
-/// which every schema handler must leave alone.
+/// Whether `uri` is a `.ids` schema: not a `.idp`, a `comline.toml` or a
+/// `format.idf`, which every schema handler must leave alone.
 fn is_schema(uri: &Url) -> bool {
-    !is_idp(uri) && !is_comline_toml(uri)
+    !is_idp(uri) && !is_comline_toml(uri) && !is_format_config(uri)
 }
 
 /// The `config.idp` in `dir`.
@@ -431,6 +432,8 @@ impl LanguageServer for Backend {
     async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
         let mut changed = false;
         let mut reindex: Vec<PathBuf> = Vec::new();
+        // An open formatter config may extend one that changed.
+        let format_config = params.changes.iter().any(|c| is_format_config(&c.uri));
 
         for change in params.changes {
             if let Some(src_root) = workspace::manifest_package_src(&change.uri) {
@@ -467,6 +470,11 @@ impl LanguageServer for Backend {
         if changed {
             self.dependency_checks.clear();
             self.publish_diagnostics().await;
+        }
+        if format_config {
+            for uri in self.documents.get_all_uris().into_iter().filter(is_format_config) {
+                self.publish_format_config_diagnostics(&uri).await;
+            }
         }
     }
 
@@ -534,6 +542,11 @@ impl LanguageServer for Backend {
                 &context,
             ));
         }
+        if is_format_config(&uri) {
+            return Ok(self.documents.get(&uri).and_then(|document| {
+                crate::handlers::format_config::hover(&document.text, position)
+            }));
+        }
 
         tracing::debug!("Hover request for {} at {:?}", uri, position);
 
@@ -590,6 +603,13 @@ impl LanguageServer for Backend {
             let context = self.comline_toml_context(&uri);
             let items =
                 crate::handlers::comline_toml::completion(&document.text, position, &context);
+            return Ok((!items.is_empty()).then_some(CompletionResponse::Array(items)));
+        }
+        if is_format_config(&uri) {
+            let Some(document) = self.documents.get(&uri) else {
+                return Ok(None);
+            };
+            let items = crate::handlers::format_config::completion(&document.text, position);
             return Ok((!items.is_empty()).then_some(CompletionResponse::Array(items)));
         }
 
@@ -697,6 +717,9 @@ impl LanguageServer for Backend {
         // No `is_idp` guard: `comline-formatter` has a style for `.idp` too.
         if is_comline_toml(&uri) {
             return Ok(None); // TOML, not Comline
+        }
+        if is_format_config(&uri) {
+            return Ok(None); // `comline fmt` leaves its own config alone too
         }
         let language = if is_idp(&uri) { comline_formatter::Language::Package } else { comline_formatter::Language::Schema };
         tracing::debug!("Format request for {}", uri);
@@ -809,6 +832,10 @@ impl LanguageServer for Backend {
             return Ok((!actions.is_empty()).then_some(actions));
         }
 
+        if is_format_config(&uri) {
+            return Ok(None);
+        }
+
         if is_idp(&uri) {
             let Some(package_dir) = file_dir(&uri)
             else {
@@ -862,6 +889,10 @@ impl Backend {
             self.publish_comline_toml_diagnostics(uri).await;
             return;
         }
+        if is_format_config(uri) {
+            self.publish_format_config_diagnostics(uri).await;
+            return;
+        }
         // A package manifest says what its dependencies are: what the
         // package's schemas resolve against changes with it.
         if let Some(src_root) = workspace::manifest_package_src(uri) {
@@ -879,7 +910,8 @@ impl Backend {
     async fn publish_diagnostics(&self) {
         let mut packages: BTreeMap<Option<String>, Vec<Document>> = BTreeMap::new();
         for document in self.documents.all() {
-            if !is_comline_toml(&document.uri) && !stdlib::is_std(&document.uri) {
+            let has_a_package = is_schema(&document.uri) || is_idp(&document.uri);
+            if has_a_package && !stdlib::is_std(&document.uri) {
                 packages
                     .entry(workspace::package_root(&document.uri))
                     .or_default()
@@ -939,6 +971,17 @@ impl Backend {
         };
         let context = self.comline_toml_context(uri);
         let diagnostics = comline_toml::diagnostics(&document.text, &context);
+        self.client
+            .publish_diagnostics(uri.clone(), diagnostics, Some(document.version))
+            .await;
+    }
+
+    async fn publish_format_config_diagnostics(&self, uri: &Url) {
+        let Some(document) = self.documents.get(uri) else {
+            return;
+        };
+        let path = uri.to_file_path().ok();
+        let diagnostics = format_config::diagnostics(&document.text, path.as_deref());
         self.client
             .publish_diagnostics(uri.clone(), diagnostics, Some(document.version))
             .await;
