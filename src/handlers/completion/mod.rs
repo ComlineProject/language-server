@@ -7,6 +7,8 @@ mod validators;
 #[cfg(test)]
 mod tests;
 
+pub(in crate::handlers) use use_path::trigger_suggest;
+
 use std::collections::BTreeSet;
 
 use crate::analysis::import_check::{self, declares_type, file_name, is_type_kind, Target};
@@ -306,7 +308,7 @@ fn namespace_item(name: &str, namespace: &[String]) -> CompletionItem {
         kind: Some(CompletionItemKind::MODULE),
         detail: Some(format!("`{}`, to qualify with", namespace.join("::"))),
         insert_text: Some(format!("{name}::")),
-        command: Some(use_path::trigger_suggest()),
+        command: Some(trigger_suggest()),
         ..Default::default()
     }
 }
@@ -779,7 +781,7 @@ fn for_keyword_completion() -> CompletionItem {
         kind: Some(CompletionItemKind::KEYWORD),
         detail: vocabulary::keyword("for").map(|k| k.description.to_string()),
         insert_text: Some("for ".to_string()),
-        command: Some(use_path::trigger_suggest()),
+        command: Some(trigger_suggest()),
         ..Default::default()
     }
 }

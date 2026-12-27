@@ -2,6 +2,7 @@ pub mod code_actions;
 pub mod completion;
 pub mod connections;
 pub mod definition;
+pub mod format_config;
 pub mod formatting;
 pub mod references;
 pub mod rename;

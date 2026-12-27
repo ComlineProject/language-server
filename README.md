@@ -19,6 +19,7 @@ A Language Server Protocol (LSP) implementation for [Comline](https://github.com
 - **Auto-Completion** - Context-aware code suggestions (keywords, primitives, user and imported types, `@annotation` keys, `use` paths); types from other files that aren't imported yet add their `use` line
 - **Semantic Tokens** - Comline syntax highlighting from a shared lexer
 - **Document Formatting** - `.ids` and `.idp`, with [comline-formatter](https://github.com/ComlineProject/formatter), the same as `comline fmt`, and the nearest `format.idf` or `comline-format.kdl` above the file. A broken config or two of its rules disagreeing is shown as an error; a file that doesn't parse is left alone
+- **Formatter config** - `format.idf`, and any `.idf` it `extends`, is read by comline-formatter itself: what `comline fmt` would refuse is an error where it is, every one at once. Completion offers the keys that aren't set, the names a key takes, and in `rules` the constructs and their parts; hover says what a key means, what it takes and its default
 - **Installed components** - Language versions and features are checked by the generators installed with `comline component add`, as they are for the CLI, and `comline.toml` completes their names. None is built in: a declared language whose generator is missing says what to install, and a generator or renderer that you haven't trusted yet has a warning in `comline.toml` with the command that does. The server only reads what the generator said when it was installed; it never runs one
 
 ### 🚧 Next
@@ -326,6 +327,7 @@ src/
 │   ├── diagnostics.rs   # Everything reported in a schema
 │   ├── source.rs        # What `config.idp` says
 │   ├── comline_toml.rs  # What's wrong in a `comline.toml`
+│   ├── format_config.rs # What's wrong in a `format.idf`
 │   ├── components.rs    # The generators `comline component` installed
 │   └── ...
 └── handlers/            # LSP features, a file or folder each
