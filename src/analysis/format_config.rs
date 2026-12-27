@@ -9,7 +9,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use comline_formatter::config::{idf, Config, ConfigError, Entry, Value, IDF_FILE, KDL_FILE};
-use lsp_types::{self as lsp, Diagnostic, DiagnosticSeverity, Url};
+use lsp_types::{self as lsp, Diagnostic, DiagnosticSeverity};
 
 use crate::analysis::diagnostics::generate_diagnostics;
 use crate::parser;
@@ -25,12 +25,6 @@ pub const TWO_FILES: &str = "format-config::two-files";
 /// What the formatter puts in front of the file, so that the grammar of a
 /// `config.idp` reads it: a line of its own.
 const HEADER: &str = "congregation format\n";
-
-/// Whether `uri` is a formatter config: `format.idf`, or one by another name
-/// that it `extends`.
-pub fn is_format_config(uri: &Url) -> bool {
-    uri.path().ends_with(".idf")
-}
 
 /// A key of the file.
 pub struct Key {

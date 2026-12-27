@@ -14,6 +14,7 @@
 use comline_core::package::config::dependency::{DependencyConfig, DependencySource};
 use lsp_types::Url;
 
+use crate::file_kind::FileKind;
 use crate::parser;
 
 /// One file of a project view.
@@ -87,7 +88,7 @@ impl ProjectSource for SourceFile {
 
 /// Whether `uri` is a package manifest (`config.idp`) rather than a schema.
 pub fn is_manifest(uri: &Url) -> bool {
-    uri.path().ends_with(".idp")
+    FileKind::of(uri) == Some(FileKind::PackageConfig)
 }
 
 /// The package's own `config.idp` among `files`, not a dependency's.
@@ -736,7 +737,7 @@ fn resolve_named_settings_block<S: ProjectSource>(
 
     let mut found: Option<(comline_core::settings::SettingsDict, String)> = None;
     for file in other_files {
-        if file.dependency() != Some(dep_name) || !file.uri().path().ends_with(".ids") {
+        if file.dependency() != Some(dep_name) || FileKind::of(file.uri()) != Some(FileKind::Schema) {
             continue;
         }
         let Some(document) = parser::parse_document(file.text()) else {

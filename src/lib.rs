@@ -1,7 +1,7 @@
 //! Comline language server.
 //!
-//! The **analysis** layer — `parser`, `analysis`, `handlers`, `util` — is
-//! always built and depends only on `lsp-types` + `comline-core`, so it
+//! The **analysis** layer — `parser`, `file_kind`, `analysis`, `handlers`,
+//! `util` — is always built and depends only on `lsp-types` + `comline-core`, so it
 //! compiles for `wasm32-unknown-unknown`. The Comline playground links the
 //! crate with `default-features = false` and calls the same handlers the LSP
 //! does.
@@ -10,6 +10,7 @@
 //! `workspace` (the index of every package schema on disk) and `backend`
 //! (the `tower-lsp` `LanguageServer` impl behind the `comline-lsp` binary).
 
+pub mod file_kind;
 pub mod parser;
 pub mod util;
 pub mod version;

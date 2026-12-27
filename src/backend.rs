@@ -4,15 +4,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 //
-use crate::analysis::comline_toml::{self, is_comline_toml};
-use crate::analysis::format_config::{self, is_format_config};
 use crate::analysis::imports::namespace_of;
 use crate::analysis::names::Names;
 use crate::analysis::project::Project;
 use crate::analysis::source::{self, DeclaredLanguage, SourceFile};
-use crate::analysis::{connections, diagnostics, generation, stdlib};
+use crate::analysis::{comline_toml, connections, diagnostics, format_config, generation, stdlib};
 use crate::dependencies;
 use crate::document::{Document, DocumentStore};
+use crate::file_kind::FileKind;
+use crate::handlers;
 use crate::parser;
 use crate::workspace::{self, WorkspaceIndex};
 
@@ -92,7 +92,7 @@ impl Backend {
             .all()
             .into_iter()
             .filter(|d| {
-                is_schema(&d.uri)
+                FileKind::of(&d.uri) == Some(FileKind::Schema)
                     && !stdlib::is_std(&d.uri)
                     && workspace::package_root(&d.uri) == root
             })
@@ -175,6 +175,30 @@ impl Backend {
         comline_core::package::config::is_package_path(&package).then_some(package)
     }
 
+    /// The open file at `uri`, and what kind it is. `None` when it isn't open,
+    /// or isn't a file the server reads.
+    fn open_file(&self, uri: &Url) -> Option<(FileKind, Document)> {
+        Some((FileKind::of(uri)?, self.documents.get(uri)?))
+    }
+
+    /// The open schema at `uri`, for what only a schema has: definitions,
+    /// references, names to rename, symbols and semantic tokens. The other
+    /// kinds have no answer there.
+    fn open_schema(&self, uri: &Url) -> Option<Document> {
+        let (kind, document) = self.open_file(uri)?;
+        match kind {
+            FileKind::Schema => Some(document),
+            FileKind::PackageConfig | FileKind::ComlineToml | FileKind::FormatConfig => None,
+        }
+    }
+
+    /// Every open file of `kind`.
+    fn open_uris(&self, kind: FileKind) -> Vec<Url> {
+        let mut uris = self.documents.get_all_uris();
+        uris.retain(|uri| FileKind::of(uri) == Some(kind));
+        uris
+    }
+
     /// A file's text: its open buffer, else its disk copy.
     fn text_of(&self, url: &Url) -> Option<String> {
         self.open_text(url)
@@ -202,10 +226,8 @@ impl Backend {
     /// copies of everything else.
     fn all_project_files(&self) -> Vec<(Url, String)> {
         let open: Vec<(Url, String)> = self
-            .documents
-            .get_all_uris()
+            .open_uris(FileKind::Schema)
             .into_iter()
-            .filter(is_schema)
             .filter_map(|u| self.documents.get(&u).map(|d| (u, d.text)))
             .collect();
         let open_keys: HashSet<Option<String>> =
@@ -244,24 +266,6 @@ impl Backend {
         }
         self.publish_diagnostics().await;
     }
-}
-
-/// Whether `uri` is a `.idp` (package/congregation config) document, as
-/// opposed to a `.ids` schema. `DocumentStore` carries no language id (just
-/// `{uri, version, text}`), so this is a plain extension check wherever it
-/// matters — the schema handlers are built against
-/// `comline_core::schema::idl::grammar::Document` and must not run on `.idp`
-/// text. What the server hovers and completes there comes from
-/// `handlers::hovers::idp` and `handlers::connections`; the rest is the
-/// client's own (see `comline-vscode`'s `idpSchema.ts`).
-fn is_idp(uri: &Url) -> bool {
-    uri.path().ends_with(".idp")
-}
-
-/// Whether `uri` is a `.ids` schema: not a `.idp`, a `comline.toml` or a
-/// `format.idf`, which every schema handler must leave alone.
-fn is_schema(uri: &Url) -> bool {
-    !is_idp(uri) && !is_comline_toml(uri) && !is_format_config(uri)
 }
 
 /// The `config.idp` in `dir`.
@@ -432,30 +436,34 @@ impl LanguageServer for Backend {
     async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
         let mut changed = false;
         let mut reindex: Vec<PathBuf> = Vec::new();
-        // An open formatter config may extend one that changed.
-        let format_config = params.changes.iter().any(|c| is_format_config(&c.uri));
+        let mut format_config = false;
 
         for change in params.changes {
-            if let Some(src_root) = workspace::manifest_package_src(&change.uri) {
-                reindex.push(src_root);
-                // Every package depending on this one shows its `//!` docs.
-                if let Ok(path) = change.uri.to_file_path() {
-                    reindex.extend(self.workspace.packages_depending_on(&path));
+            match FileKind::of(&change.uri) {
+                Some(FileKind::PackageConfig) => {
+                    let Some(src_root) = workspace::manifest_package_src(&change.uri) else {
+                        continue; // Not by the name a package's has.
+                    };
+                    reindex.push(src_root);
                 }
-                changed = true;
-                continue;
-            }
-            if !change.uri.path().ends_with(".ids") {
-                continue;
+                Some(FileKind::Schema) => {
+                    if change.typ == FileChangeType::DELETED {
+                        self.workspace.remove(&change.uri);
+                    } else {
+                        self.workspace.refresh(&change.uri);
+                    }
+                }
+                Some(FileKind::FormatConfig) => {
+                    // An open formatter config may extend it.
+                    format_config = true;
+                    continue;
+                }
+                Some(FileKind::ComlineToml) | None => continue,
             }
             changed = true;
-            if change.typ == FileChangeType::DELETED {
-                self.workspace.remove(&change.uri);
-            } else {
-                self.workspace.refresh(&change.uri);
-            }
-            // A schema of some package's dependency (a sibling package, or a
-            // pin `comline package check` just fetched into the deps cache).
+            // Every package depending on this one: it sees its schemas, and
+            // shows its manifest's `//!` docs. That can be a sibling package, or
+            // a pin `comline package check` just fetched into the deps cache.
             if let Ok(path) = change.uri.to_file_path() {
                 reindex.extend(self.workspace.packages_depending_on(&path));
             }
@@ -472,7 +480,7 @@ impl LanguageServer for Backend {
             self.publish_diagnostics().await;
         }
         if format_config {
-            for uri in self.documents.get_all_uris().into_iter().filter(is_format_config) {
+            for uri in self.open_uris(FileKind::FormatConfig) {
                 self.publish_format_config_diagnostics(&uri).await;
             }
         }
@@ -511,124 +519,92 @@ impl LanguageServer for Backend {
         let uri = params.text_document_position_params.text_document.uri;
         let position = params.text_document_position_params.position;
 
-        if is_idp(&uri) {
-            let Some(document) = self.documents.get(&uri) else {
-                return Ok(None);
-            };
-            // `None` (cursor isn't inside a `settings` block) falls
-            // through to VS Code's own idpSchema.ts-backed client
-            // provider — an independent registration, merged by VS Code
-            // with whatever the server returns, not middleware.
-            use crate::handlers::hovers::idp;
-            if let Some(found) = idp::get_idp_hover_info(&document.text, position) {
-                return Ok(Some(found));
-            }
-            // A set's entry in `connections`: what the package's protocols
-            // say of it, which only the server can.
-            return Ok(crate::handlers::connections::idp_hover(
-                &document.text,
-                position,
-                &self.view_of(&uri),
-            ));
-        }
-        if is_comline_toml(&uri) {
-            let Some(document) = self.documents.get(&uri) else {
-                return Ok(None);
-            };
-            let context = self.comline_toml_context(&uri);
-            return Ok(crate::handlers::comline_toml::hover(
-                &document.text,
-                position,
-                &context,
-            ));
-        }
-        if is_format_config(&uri) {
-            return Ok(self.documents.get(&uri).and_then(|document| {
-                crate::handlers::format_config::hover(&document.text, position)
-            }));
-        }
-
         tracing::debug!("Hover request for {} at {:?}", uri, position);
 
-        let Some(document) = self.documents.get(&uri) else {
+        let Some((kind, document)) = self.open_file(&uri) else {
             return Ok(None);
         };
 
-        let other_files = self.other_project_files(&uri);
-
-        // Use our hover handler
-        let found =
-            crate::handlers::hovers::ids::get_hover_info_with_project(&document.text, &uri, position, &other_files);
-        // On a protocol's name, `@envelope` or `@handshake`: what it speaks
-        // and which guarantees it keeps, as `comline inspect` shows them.
-        Ok(crate::handlers::protocol_summary::extend(
-            found,
-            &document.text,
-            &uri,
-            position,
-            // Its guarantees come from the saved build: not shown while
-            // the package has unsaved changes (the buffer's, another open
-            // file's, or `config.idp`'s).
-            || {
-                let open = self.documents.all();
-                crate::handlers::protocol_summary::unsaved_in_package(
+        Ok(match kind {
+            FileKind::Schema => {
+                let found = handlers::hovers::ids::get_hover_info_with_project(
+                    &document.text,
                     &uri,
-                    open.iter().map(|d| (&d.uri, d.text.as_str())),
+                    position,
+                    &self.other_project_files(&uri),
+                );
+                // On a protocol's name, `@envelope` or `@handshake`: what it
+                // speaks and which guarantees it keeps, as `comline inspect`
+                // shows them.
+                handlers::protocol_summary::extend(
+                    found,
+                    &document.text,
+                    &uri,
+                    position,
+                    // Its guarantees come from the saved build: not shown
+                    // while the package has unsaved changes (the buffer's,
+                    // another open file's, or `config.idp`'s).
+                    || {
+                        let open = self.documents.all();
+                        handlers::protocol_summary::unsaved_in_package(
+                            &uri,
+                            open.iter().map(|d| (&d.uri, d.text.as_str())),
+                        )
+                    },
                 )
-            },
-        ))
+            }
+            // `None` (the cursor isn't inside a `settings` block, or on a
+            // language) falls through to VS Code's own idpSchema.ts-backed
+            // client provider - an independent registration, merged by VS Code
+            // with whatever the server returns, not middleware.
+            FileKind::PackageConfig => {
+                handlers::hovers::idp::get_idp_hover_info(&document.text, position)
+                    // A set's entry in `connections`: what the package's
+                    // protocols say of it, which only the server can.
+                    .or_else(|| {
+                        let view = self.view_of(&uri);
+                        handlers::connections::idp_hover(&document.text, position, &view)
+                    })
+            }
+            FileKind::ComlineToml => {
+                let context = self.comline_toml_context(&uri);
+                handlers::comline_toml::hover(&document.text, position, &context)
+            }
+            FileKind::FormatConfig => handlers::format_config::hover(&document.text, position),
+        })
     }
 
     async fn completion(&self, params: CompletionParams) -> Result<Option<CompletionResponse>> {
         let uri = params.text_document_position.text_document.uri;
         let position = params.text_document_position.position;
 
-        if is_idp(&uri) {
-            // Handled client-side (see idpSchema.ts), but for the sets the
-            // package's protocols name that `connections` has no entry for.
-            let Some(document) = self.documents.get(&uri) else {
-                return Ok(None);
-            };
-            let items = crate::handlers::connections::idp_completion(
-                &document.text,
-                position,
-                &self.view_of(&uri),
-            );
-            return Ok((!items.is_empty()).then_some(CompletionResponse::Array(items)));
-        }
-        if is_comline_toml(&uri) {
-            let Some(document) = self.documents.get(&uri) else {
-                return Ok(None);
-            };
-            let context = self.comline_toml_context(&uri);
-            let items =
-                crate::handlers::comline_toml::completion(&document.text, position, &context);
-            return Ok((!items.is_empty()).then_some(CompletionResponse::Array(items)));
-        }
-        if is_format_config(&uri) {
-            let Some(document) = self.documents.get(&uri) else {
-                return Ok(None);
-            };
-            let items = crate::handlers::format_config::completion(&document.text, position);
-            return Ok((!items.is_empty()).then_some(CompletionResponse::Array(items)));
-        }
-
         tracing::debug!("Completion request for {} at {:?}", uri, position);
 
-        let Some(document) = self.documents.get(&uri) else {
+        let Some((kind, document)) = self.open_file(&uri) else {
             return Ok(None);
         };
 
-        // Use our completion handler
-        use crate::handlers::completion;
-        let completions = completion::get_completions_with_project(
-            &document.text,
-            &uri,
-            position,
-            &self.other_project_files(&uri),
-        );
-
-        Ok((!completions.is_empty()).then_some(CompletionResponse::Array(completions)))
+        let items = match kind {
+            FileKind::Schema => handlers::completion::get_completions_with_project(
+                &document.text,
+                &uri,
+                position,
+                &self.other_project_files(&uri),
+            ),
+            // Handled client-side (see idpSchema.ts), but for the sets the
+            // package's protocols name that `connections` has no entry for.
+            FileKind::PackageConfig => handlers::connections::idp_completion(
+                &document.text,
+                position,
+                &self.view_of(&uri),
+            ),
+            FileKind::ComlineToml => {
+                let context = self.comline_toml_context(&uri);
+                handlers::comline_toml::completion(&document.text, position, &context)
+            }
+            FileKind::FormatConfig => handlers::format_config::completion(&document.text, position),
+        };
+        Ok((!items.is_empty()).then_some(CompletionResponse::Array(items)))
     }
 
     async fn goto_definition(
@@ -638,13 +614,9 @@ impl LanguageServer for Backend {
         let uri = params.text_document_position_params.text_document.uri;
         let position = params.text_document_position_params.position;
 
-        if !is_schema(&uri) {
-            return Ok(None);
-        }
-
         tracing::debug!("Go-to-definition request for {} at {:?}", uri, position);
 
-        let Some(document) = self.documents.get(&uri) else {
+        let Some(document) = self.open_schema(&uri) else {
             return Ok(None);
         };
 
@@ -665,13 +637,9 @@ impl LanguageServer for Backend {
         let position = params.text_document_position.position;
         let include_declaration = params.context.include_declaration;
 
-        if !is_schema(&uri) {
-            return Ok(None);
-        }
-
         tracing::debug!("Find references request for {} at {:?}", uri, position);
 
-        let Some(document) = self.documents.get(&uri) else {
+        let Some(document) = self.open_schema(&uri) else {
             return Ok(None);
         };
 
@@ -694,13 +662,9 @@ impl LanguageServer for Backend {
     ) -> Result<Option<DocumentSymbolResponse>> {
         let uri = params.text_document.uri;
 
-        if !is_schema(&uri) {
-            return Ok(None);
-        }
-
         tracing::debug!("Document symbols request for {}", uri);
 
-        let Some(document) = self.documents.get(&uri) else {
+        let Some(document) = self.open_schema(&uri) else {
             return Ok(None);
         };
 
@@ -714,21 +678,18 @@ impl LanguageServer for Backend {
     async fn formatting(&self, params: DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {
         let uri = params.text_document.uri;
 
-        // No `is_idp` guard: `comline-formatter` has a style for `.idp` too.
-        if is_comline_toml(&uri) {
-            return Ok(None); // TOML, not Comline
-        }
-        if is_format_config(&uri) {
-            return Ok(None); // `comline fmt` leaves its own config alone too
-        }
-        let language = if is_idp(&uri) { comline_formatter::Language::Package } else { comline_formatter::Language::Schema };
         tracing::debug!("Format request for {}", uri);
 
-        let Some(document) = self.documents.get(&uri) else {
+        let Some((kind, document)) = self.open_file(&uri) else {
             return Ok(None);
         };
-        let text = document.text.clone();
-        drop(document);
+        let language = match kind {
+            FileKind::Schema => comline_formatter::Language::Schema,
+            FileKind::PackageConfig => comline_formatter::Language::Package,
+            FileKind::ComlineToml => return Ok(None), // TOML, not Comline
+            // `comline fmt` leaves its own config alone too.
+            FileKind::FormatConfig => return Ok(None),
+        };
 
         // The nearest `format.idf` or `comline-format.kdl` above the file, or
         // the defaults. A broken one is said, not guessed around.
@@ -745,7 +706,7 @@ impl LanguageServer for Backend {
         };
 
         use crate::handlers::formatting;
-        match formatting::format_document(&text, language, &config.settings()) {
+        match formatting::format_document(&document.text, language, &config.settings()) {
             Ok(edits) => Ok((!edits.is_empty()).then_some(edits)),
             // A syntax error is already a diagnostic; a rule conflict isn't.
             Err(comline_formatter::Error::Syntax(_)) => Ok(None),
@@ -761,10 +722,6 @@ impl LanguageServer for Backend {
         let position = params.text_document_position.position;
         let new_name = params.new_name;
 
-        if !is_schema(&uri) {
-            return Ok(None);
-        }
-
         tracing::debug!(
             "Rename request for {} at {:?} to '{}'",
             uri,
@@ -772,7 +729,7 @@ impl LanguageServer for Backend {
             new_name
         );
 
-        let Some(document) = self.documents.get(&uri) else {
+        let Some(document) = self.open_schema(&uri) else {
             return Ok(None);
         };
 
@@ -793,11 +750,7 @@ impl LanguageServer for Backend {
     ) -> Result<Option<PrepareRenameResponse>> {
         let uri = params.text_document.uri;
 
-        if !is_schema(&uri) {
-            return Ok(None);
-        }
-
-        let Some(document) = self.documents.get(&uri) else {
+        let Some(document) = self.open_schema(&uri) else {
             return Ok(None);
         };
 
@@ -814,46 +767,40 @@ impl LanguageServer for Backend {
     async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
         let uri = params.text_document.uri.clone();
 
-        let Some(document) = self.documents.get(&uri) else {
+        let Some((kind, document)) = self.open_file(&uri) else {
             return Ok(None);
         };
 
-        if is_comline_toml(&uri) {
-            let manifest = self
-                .generated_package(&uri)
-                .and_then(|dir| manifest_in(&dir));
-            let manifest_text = manifest.as_ref().and_then(|m| self.text_of(m));
-            let actions = crate::handlers::comline_toml::code_actions(
+        let actions = match kind {
+            FileKind::Schema => handlers::code_actions::get_code_actions_with_project(
                 &document.text,
                 &uri,
                 &params,
-                manifest.as_ref().zip(manifest_text.as_deref()),
-            );
-            return Ok((!actions.is_empty()).then_some(actions));
-        }
-
-        if is_format_config(&uri) {
-            return Ok(None);
-        }
-
-        if is_idp(&uri) {
-            let Some(package_dir) = file_dir(&uri)
-            else {
-                return Ok(None);
-            };
-            let mut actions =
-                crate::acceptance::code_actions(&package_dir, &uri, &document.text, &params);
-            actions.extend(crate::handlers::code_actions::fix_actions(&uri, &params));
-            return Ok((!actions.is_empty()).then_some(actions));
-        }
-
-        use crate::handlers::code_actions;
-        let actions = code_actions::get_code_actions_with_project(
-            &document.text,
-            &uri,
-            &params,
-            &self.other_project_files(&uri),
-        );
+                &self.other_project_files(&uri),
+            ),
+            FileKind::PackageConfig => {
+                let Some(package_dir) = file_dir(&uri) else {
+                    return Ok(None);
+                };
+                let mut actions =
+                    crate::acceptance::code_actions(&package_dir, &uri, &document.text, &params);
+                actions.extend(handlers::code_actions::fix_actions(&uri, &params));
+                actions
+            }
+            FileKind::ComlineToml => {
+                let manifest = self
+                    .generated_package(&uri)
+                    .and_then(|dir| manifest_in(&dir));
+                let manifest_text = manifest.as_ref().and_then(|m| self.text_of(m));
+                handlers::comline_toml::code_actions(
+                    &document.text,
+                    &uri,
+                    &params,
+                    manifest.as_ref().zip(manifest_text.as_deref()),
+                )
+            }
+            FileKind::FormatConfig => vec![],
+        };
         Ok((!actions.is_empty()).then_some(actions))
     }
 
@@ -863,13 +810,9 @@ impl LanguageServer for Backend {
     ) -> Result<Option<SemanticTokensResult>> {
         let uri = params.text_document.uri;
 
-        if !is_schema(&uri) {
-            return Ok(None);
-        }
-
         tracing::debug!("Semantic tokens request for {}", uri);
 
-        let Some(document) = self.documents.get(&uri) else {
+        let Some(document) = self.open_schema(&uri) else {
             return Ok(None);
         };
 
@@ -885,20 +828,20 @@ impl Backend {
     /// The file at `uri` was opened, closed or changed: check it, and what
     /// depends on it.
     async fn check_again(&self, uri: &Url) {
-        if is_comline_toml(uri) {
-            self.publish_comline_toml_diagnostics(uri).await;
-            return;
+        match FileKind::of(uri) {
+            Some(FileKind::Schema) => self.publish_diagnostics().await,
+            Some(FileKind::PackageConfig) => {
+                // It says what its package's dependencies are: what the
+                // schemas resolve against changes with it.
+                if let Some(src_root) = workspace::manifest_package_src(uri) {
+                    self.reindex_dependencies(&src_root);
+                }
+                self.publish_diagnostics().await;
+            }
+            Some(FileKind::ComlineToml) => self.publish_comline_toml_diagnostics(uri).await,
+            Some(FileKind::FormatConfig) => self.publish_format_config_diagnostics(uri).await,
+            None => {}
         }
-        if is_format_config(uri) {
-            self.publish_format_config_diagnostics(uri).await;
-            return;
-        }
-        // A package manifest says what its dependencies are: what the
-        // package's schemas resolve against changes with it.
-        if let Some(src_root) = workspace::manifest_package_src(uri) {
-            self.reindex_dependencies(&src_root);
-        }
-        self.publish_diagnostics().await;
     }
 
     /// Re-check every open file and publish its diagnostics. All of them, not
@@ -910,8 +853,11 @@ impl Backend {
     async fn publish_diagnostics(&self) {
         let mut packages: BTreeMap<Option<String>, Vec<Document>> = BTreeMap::new();
         for document in self.documents.all() {
-            let has_a_package = is_schema(&document.uri) || is_idp(&document.uri);
-            if has_a_package && !stdlib::is_std(&document.uri) {
+            let has_a_package = match FileKind::of(&document.uri) {
+                Some(FileKind::Schema | FileKind::PackageConfig) => !stdlib::is_std(&document.uri),
+                Some(FileKind::ComlineToml | FileKind::FormatConfig) | None => false,
+            };
+            if has_a_package {
                 packages
                     .entry(workspace::package_root(&document.uri))
                     .or_default()
@@ -930,12 +876,7 @@ impl Backend {
 
         // What an open `comline.toml` is checked against - the package's
         // languages, wire entries and schemas - may have just changed.
-        for uri in self
-            .documents
-            .get_all_uris()
-            .into_iter()
-            .filter(is_comline_toml)
-        {
+        for uri in self.open_uris(FileKind::ComlineToml) {
             self.publish_comline_toml_diagnostics(&uri).await;
         }
     }
@@ -949,7 +890,7 @@ impl Backend {
         documents
             .iter()
             .map(|document| {
-                if is_idp(&document.uri) {
+                if source::is_manifest(&document.uri) {
                     return self.manifest_diagnostics(document, &names);
                 }
                 // In the project exactly when it parsed cleanly.

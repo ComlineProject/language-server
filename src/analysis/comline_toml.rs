@@ -28,7 +28,7 @@ use comline_core::schema::ir::compiler::interpreter::incremental::IncrementalInt
 use comline_core::schema::ir::compiler::Compile;
 use comline_core::schema::ir::frozen::unit::FrozenUnit;
 use comline_core::schema::ir::package_wire::apply_package_wire;
-use lsp_types::{Diagnostic, DiagnosticSeverity, Url};
+use lsp_types::{Diagnostic, DiagnosticSeverity};
 use serde_json::{json, Value as Json};
 use toml_edit::{ImDocument, Item, TableLike, Value};
 
@@ -36,6 +36,7 @@ use crate::analysis::diagnostics::lsp_severity;
 use crate::analysis::components::{self, Missing, Unusable};
 use crate::analysis::generation;
 use crate::analysis::source::{self, DeclaredLanguage, ProjectSource};
+use crate::file_kind::FileKind;
 use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
 
 /// The text isn't TOML.
@@ -74,11 +75,6 @@ pub const DEPENDENCY_CONFIG: &str = "comline-toml::dependency-config";
 /// The fix a diagnostic's `data` carries.
 pub const FIX_REPLACE: &str = "replace";
 pub const FIX_DECLARE_LANGUAGE: &str = "declare-language";
-
-/// Whether `uri` names a `comline.toml`.
-pub fn is_comline_toml(uri: &Url) -> bool {
-    uri.path().rsplit('/').next() == Some(config::FILE_NAME)
-}
 
 /// The package a `comline.toml` names (`package = "../api"`, or
 /// `package = { path = "../api" }`), as written: relative to the file's
@@ -202,7 +198,7 @@ impl Context {
             }
             if file.dependency().is_some()
                 || crate::analysis::stdlib::is_std(uri)
-                || !uri.path().ends_with(".ids")
+                || FileKind::of(uri) != Some(FileKind::Schema)
             {
                 continue;
             }
@@ -1498,7 +1494,7 @@ pub fn describe_wire_entry(entry: &KnownWireEntry) -> String {
 mod tests {
     use super::*;
     use crate::analysis::components::tests::TestStore;
-    use lsp_types::NumberOrString;
+    use lsp_types::{NumberOrString, Url};
 
     fn codes(text: &str, context: &Context) -> Vec<(String, String)> {
         diagnostics(text, context)
