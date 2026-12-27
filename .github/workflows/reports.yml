@@ -1,0 +1,132 @@
+name: Reports
+
+# Observatory reports: the server's size, test coverage and compile time. Each
+# measuring job writes one JSON report and uploads it; the `publish` job
+# commits them to the `reports` branch on every push to `master` and on a
+# manual run. On a pull request that changes this workflow it runs as a dry
+# run, so the change is proven before it merges.
+#
+# Cargo.lock isn't committed here, so each run resolves its own versions of the
+# dependencies: a number can move with a dependency's release as well as with
+# a change to the server.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    paths:
+      - '.github/workflows/reports.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The server as its `release` profile builds it (LTO, stripped), for x86_64
+  # Linux. What the extension ships, per target, is comline-vscode's to report.
+  size:
+    name: size
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - id: rustc
+        run: echo "version=$(rustc --version)" >> "$GITHUB_OUTPUT"
+      - run: cargo build --release --bin comline-lsp
+      - uses: Kinflou/langsframew/.github/actions/report-size@684f609dfd43d8fe8f2ca65153b20304fa4e498d # v0.19.0
+        with:
+          output: reports/language-server.size.json
+          toolchain: ${{ steps.rustc.outputs.version }}
+          artifacts: |
+            comline-lsp=target/release/comline-lsp
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report-size
+          path: reports/language-server.size.json
+          if-no-files-found: error
+
+  coverage:
+    name: coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Kinflou/langsframew/.github/actions/report-rust-coverage@684f609dfd43d8fe8f2ca65153b20304fa4e498d # v0.19.0
+        with:
+          output: reports/language-server.coverage.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report-coverage
+          path: reports/language-server.coverage.json
+          if-no-files-found: error
+
+  # No cache: it times a clean build, dependencies included.
+  compile:
+    name: compile time
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Kinflou/langsframew/.github/actions/report-rust-compile@684f609dfd43d8fe8f2ca65153b20304fa4e498d # v0.19.0
+        with:
+          output: reports/language-server.compile.json
+          args: --release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report-compile
+          path: reports/language-server.compile.json
+          if-no-files-found: error
+
+  publish:
+    name: publish
+    needs: [size, coverage, compile]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          # This job pushes to the reports branch with the checkout's token.
+          persist-credentials: ${{ github.event_name != 'pull_request' }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: report-*
+          path: reports
+          merge-multiple: true
+      - uses: Kinflou/langsframew/.github/actions/publish-report@684f609dfd43d8fe8f2ca65153b20304fa4e498d # v0.19.0
+        with:
+          reports: reports/language-server.size.json reports/language-server.coverage.json reports/language-server.compile.json
+          readme: .github/reports-branch.md
+          dry-run: ${{ github.ref != 'refs/heads/master' }}
