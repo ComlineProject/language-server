@@ -12,7 +12,7 @@
 
 use comline_core::schema::idl::vocabulary::{self, KeywordKind};
 use lsp_types::{
-    Command, CompletionItem, CompletionItemKind, CompletionTextEdit, InsertTextFormat, Range,
+    CompletionItem, CompletionItemKind, CompletionTextEdit, InsertTextFormat, Range,
     TextEdit, Url,
 };
 
@@ -21,7 +21,7 @@ use crate::analysis::modules::{self, ChildModule, DeclKind, Declared};
 use crate::analysis::project::Project;
 use crate::analysis::source::ProjectSource;
 use crate::analysis::stdlib;
-use crate::handlers::markdown;
+use crate::handlers::{markdown, trigger_suggest};
 use crate::util::{byte_range_to_lsp_range, code_only, is_identifier, is_partial_identifier};
 
 /// How many lines up a `{ ... }` list is followed, looking for its `use`.
@@ -368,14 +368,6 @@ fn edit(range: Range, new_text: &str) -> CompletionTextEdit {
         range,
         new_text: new_text.to_string(),
     })
-}
-
-pub(in crate::handlers) fn trigger_suggest() -> Command {
-    Command {
-        title: "Suggest".to_string(),
-        command: "editor.action.triggerSuggest".to_string(),
-        arguments: None,
-    }
 }
 
 #[cfg(test)]

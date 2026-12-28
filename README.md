@@ -318,6 +318,7 @@ src/
 ├── workspace.rs         # Every schema in the workspace folders, open or not
 ├── dependencies.rs      # A package's dependencies, as found on disk
 ├── acceptance.rs        # Accepting a dependency's `@unverified` protocols
+├── file_kind.rs         # Which kind of file one is, by its name
 ├── parser.rs            # Comline parser integration
 ├── util.rs              # Positions, comments and strings, identifiers
 ├── analysis/            # What a package means
@@ -325,12 +326,15 @@ src/
 │   ├── names.rs         # What a type name names, by core's rule
 │   ├── import_check.rs  # Missing and unresolved `use`s
 │   ├── diagnostics.rs   # Everything reported in a schema
-│   ├── source.rs        # What `config.idp` says
+│   ├── source.rs        # What's known of each file, a dependency's too
+│   ├── manifest.rs      # What `config.idp` says
+│   ├── package_config.rs # What's wrong in a `config.idp`
 │   ├── comline_toml.rs  # What's wrong in a `comline.toml`
-│   ├── format_config.rs # What's wrong in a `format.idf`
 │   ├── components.rs    # The generators `comline component` installed
 │   └── ...
-└── handlers/            # LSP features, a file or folder each
+├── files/               # A folder for each kind of file, moving here one by one
+│   └── format_config/   # `format.idf`: diagnostics, completion and hover
+└── handlers/            # LSP features of the others, a file or folder each
     ├── completion/
     ├── hovers/
     ├── code_actions.rs

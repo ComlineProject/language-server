@@ -1,84 +1,12 @@
-//! Completion and hover for `format.idf`, over
-//! [`analysis::format_config`](crate::analysis::format_config).
+//! Completion in a `format.idf`.
 
 use comline_formatter::rules::{selector_kinds, selector_slots};
-use lsp_types::{
-    CompletionItem, CompletionItemKind, Hover, HoverContents, InsertTextFormat, MarkupContent,
-    MarkupKind, Position,
-};
+use lsp_types::{CompletionItem, CompletionItemKind, InsertTextFormat, Position};
 
-use crate::analysis::format_config::{is_word_char, outline, Key, Next, KEYS, RULES, RULE_KEYS};
-use crate::handlers::completion::trigger_suggest;
-use crate::handlers::markdown;
-use crate::util::{byte_range_to_lsp_range, in_comment_or_string, position_to_offset};
-
-/// Hover: what a key means and takes, on the key or its value; what a
-/// selector picks.
-pub fn hover(text: &str, position: Position) -> Option<Hover> {
-    let offset = position_to_offset(text, position)?;
-    let outline = outline(text);
-    let touches = |span: (usize, usize)| span.0 <= offset && offset <= span.1;
-    let (assignment, span) = outline.assignments.iter().find_map(|assignment| {
-        let value = assignment.value.filter(|value| touches(*value));
-        let span = touches(assignment.key).then_some(assignment.key).or(value)?;
-        Some((assignment, span))
-    })?;
-    let name = &text[assignment.key.0..assignment.key.1];
-    let block: Vec<&str> = assignment.block.iter().map(String::as_str).collect();
-    let value = match block[..] {
-        [RULES] => selected(name)?,
-        _ => describe(keys_in(&block)?.iter().find(|key| key.name == name)?),
-    };
-    Some(Hover {
-        contents: HoverContents::Markup(MarkupContent {
-            kind: MarkupKind::Markdown,
-            value,
-        }),
-        range: Some(byte_range_to_lsp_range(text, span.0, span.1)),
-    })
-}
-
-/// The keys a block takes: the file itself, or a rule. Selectors, in `rules`,
-/// aren't a list of keys.
-fn keys_in(block: &[&str]) -> Option<&'static [Key]> {
-    match block {
-        [] => Some(KEYS),
-        [RULES, _] => Some(RULE_KEYS),
-        _ => None,
-    }
-}
-
-fn describe(key: &Key) -> String {
-    let mut text = format!("**`{}`**\n\n{}", key.name, key.description);
-    if !key.values.is_empty() {
-        text.push('\n');
-    }
-    for (value, meaning) in key.values {
-        text.push_str(&format!("\n- `{value}` - {meaning}"));
-    }
-    if let Some((first, last)) = key.range {
-        text.push_str(&format!("\n\nFrom {first} to {last}."));
-    }
-    if let Some(default) = key.default {
-        text.push_str(&format!("\n\nDefault: `{default}`"));
-    }
-    text
-}
-
-/// What the rule for `selector` is about, when the formatter knows it.
-fn selected(selector: &str) -> Option<String> {
-    let known = |slot: &str| selector_slots().any(|known| known == slot);
-    let picked = match selector.split_once("::") {
-        Some((kind, slot)) if known(slot) && selector_kinds().any(|known| known == kind) => {
-            format!("The `{slot}` of every `{kind}`.")
-        }
-        None if known(selector) => {
-            format!("Every `{selector}`, whatever it's part of. A rule for `<construct>::{selector}` wins over this one.")
-        }
-        _ => return None,
-    };
-    Some(format!("**`{selector}`**\n\n{picked}"))
-}
+use super::keys::{describe, keys_in, Key, RULES};
+use super::outline::{is_word_char, outline, Next};
+use crate::handlers::{markdown, trigger_suggest};
+use crate::util::{in_comment_or_string, position_to_offset};
 
 /// Completion at `position`: keys that aren't set yet, the names a key takes,
 /// and in `rules` the constructs and their parts.
@@ -197,16 +125,10 @@ fn selectors(typed: &str, assigned: bool) -> Vec<CompletionItem> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::diagnostics;
+    use super::super::keys::KEYS;
     use super::*;
-    use crate::util::offset_to_position;
-
-    /// `text` without its `|`, and where that was.
-    fn at_cursor(text: &str) -> (String, Position) {
-        let offset = text.find('|').unwrap();
-        let text = text.replacen('|', "", 1);
-        let position = offset_to_position(&text, offset);
-        (text, position)
-    }
+    use crate::test_support::at_cursor;
 
     fn labels(text: &str) -> Vec<String> {
         let (text, position) = at_cursor(text);
@@ -217,14 +139,6 @@ mod tests {
         let (text, position) = at_cursor(text);
         let items = completion(&text, position);
         items.into_iter().find(|item| item.label == label).unwrap().insert_text
-    }
-
-    fn hovered(text: &str) -> Option<String> {
-        let (text, position) = at_cursor(text);
-        hover(&text, position).map(|hover| match hover.contents {
-            HoverContents::Markup(markup) => markup.value,
-            other => panic!("{other:?}"),
-        })
     }
 
     #[test]
@@ -280,7 +194,6 @@ mod tests {
 
     #[test]
     fn every_completed_selector_is_one_the_formatter_takes() {
-        use crate::analysis::format_config::diagnostics;
         let selectors = selector_slots()
             .map(str::to_string)
             .chain(selector_kinds().map(|kind| format!("{kind}::name")));
@@ -288,23 +201,5 @@ mod tests {
             let text = format!("rules = {{ {selector} = {{ space_before = 1 }} }}");
             assert_eq!(diagnostics(&text, None), vec![], "{selector}");
         }
-    }
-
-    #[test]
-    fn a_hover_says_what_a_key_means_and_takes() {
-        let indent = hovered("ind|ent = tabs").unwrap();
-        assert!(indent.contains("- `tabs` - One tab a level.") && indent.ends_with("Default: `spaces`"), "{indent}");
-        assert_eq!(hovered("indent = ta|bs").as_ref(), Some(&indent));
-        assert!(hovered("max_width = 1|00").unwrap().contains("From 20 to 1000."));
-        assert!(hovered("rules = { colon = { space_|after = 1 } }").unwrap().contains("From 0 to 8."));
-        assert_eq!(hovered("nope| = 1"), None);
-        assert_eq!(hovered("// ind|ent = tabs"), None);
-    }
-
-    #[test]
-    fn a_hover_says_what_a_selector_picks() {
-        assert!(hovered("rules = { str|uct::name = {} }").unwrap().contains("The `name` of every `struct`."));
-        assert!(hovered("rules = { col|on = {} }").unwrap().contains("Every `colon`"));
-        assert_eq!(hovered("rules = { no|pe = {} }"), None);
     }
 }
