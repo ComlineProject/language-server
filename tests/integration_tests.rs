@@ -1,6 +1,6 @@
 // Integration tests for the LSP server
 
-use comline_language_server::document::DocumentStore;
+use comline_language_server::server::document::DocumentStore;
 use lsp_types::*;
 
 /// Create a simple test document
