@@ -15,7 +15,8 @@ pub enum FileKind {
     /// `comline-vscode` does (its `idpSchema.ts`): hover and completion here are
     /// only what takes the server to know.
     PackageConfig,
-    /// A `comline.toml`: what a consumer generates.
+    /// A `comline.toml`: what a consumer generates. Or a `comline.<variant>.toml`,
+    /// one of several in a directory, which `--config` names.
     ComlineToml,
     /// A formatter config: `format.idf`, or one by another name that it
     /// `extends`.
@@ -26,7 +27,7 @@ impl FileKind {
     /// The kind of the file at `uri`. `None` for one the server doesn't read.
     pub fn of(uri: &Url) -> Option<Self> {
         let name = uri.path().rsplit('/').next()?;
-        if name == config::FILE_NAME {
+        if name == config::FILE_NAME || is_variant(name) {
             return Some(Self::ComlineToml);
         }
         match name.rsplit_once('.')?.1 {
@@ -36,6 +37,14 @@ impl FileKind {
             _ => None,
         }
     }
+}
+
+/// Whether `name` is `comline.<variant>.toml`. The CLI's `--config` takes a file
+/// of any name; this is the one its help and `comline-vscode` go by.
+fn is_variant(name: &str) -> bool {
+    name.strip_prefix("comline.")
+        .and_then(|rest| rest.strip_suffix(".toml"))
+        .is_some_and(|variant| !variant.is_empty())
 }
 
 #[cfg(test)]
@@ -52,6 +61,8 @@ mod tests {
         assert_eq!(kind("comline-std:/http.ids"), Some(FileKind::Schema));
         assert_eq!(kind("file:///p/config.idp"), Some(FileKind::PackageConfig));
         assert_eq!(kind("file:///p/comline.toml"), Some(FileKind::ComlineToml));
+        assert_eq!(kind("file:///p/comline.fast.toml"), Some(FileKind::ComlineToml));
+        assert_eq!(kind("file:///p/comline.ci.linux.toml"), Some(FileKind::ComlineToml));
         assert_eq!(kind("file:///p/format.idf"), Some(FileKind::FormatConfig));
         assert_eq!(kind("file:///p/shared.idf"), Some(FileKind::FormatConfig));
     }
@@ -61,6 +72,10 @@ mod tests {
         for uri in [
             "file:///p/Cargo.toml",
             "file:///p/my-comline.toml",
+            "file:///p/my-comline.fast.toml",
+            "file:///p/comline..toml",
+            "file:///p/comline-fast.toml",
+            "file:///p/.comline-generated.toml",
             "file:///p/comline-format.kdl",
             "file:///p/src/ids",
             "file:///p/api.ids/notes.md",
