@@ -483,6 +483,34 @@ fn a_language_is_declared_in_the_package_that_is_generated() {
     );
 }
 
+#[test]
+fn a_variant_is_a_comline_toml_of_its_own() {
+    let target = |rest: &str| format!("[[generate.target]]\nlanguage = \"rust\"\n{rest}");
+    let mut client = Client::open(
+        "variant",
+        &[
+            (
+                "app/config.idp",
+                &app("code_generation = { languages = { rust#1.85.0 = {} } }\n"),
+            ),
+            ("app/src/a.ids", "struct A {\n    x: u32\n}\n"),
+            ("app/comline.toml", &target("")),
+            ("app/comline.fast.toml", &target("mod = \"lib\"\n")),
+            ("gen/comline.away.toml", &format!("package = \"../nowhere\"\n\n{}", target(""))),
+        ],
+    );
+    client.expect_diagnostics("app/comline.toml", &[]);
+    client.expect_diagnostics("app/comline.fast.toml", &["unknown key `mod`"]);
+    client.expect_diagnostics("gen/comline.away.toml", &["`package = \"../nowhere\"` doesn't exist"]);
+
+    let hover = client.ask_at("textDocument/hover", "app/comline.fast.toml", 1, 2);
+    let hover = hover["contents"]["value"].as_str().unwrap();
+    assert!(hover.contains("config.idp declares `rust#1.85.0`"), "{hover}");
+
+    client.did_change("app/comline.fast.toml", 2, &[&target("mode = \"lib\"\n")]);
+    client.expect_diagnostics("app/comline.fast.toml", &[]);
+}
+
 // ---- What `comline component` installed
 
 #[test]
