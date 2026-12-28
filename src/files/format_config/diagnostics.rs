@@ -108,9 +108,7 @@ fn extended(extends: &Value, path: Option<&Path>) -> Result<Option<(PathBuf, Con
         return Err(format!("`{relative}` is this file"));
     }
     match Config::load(&base) {
-        // Its rules were checked as it loaded. Left in, the formatter compares
-        // them again, by places in the other file that this one may not have.
-        Ok(config) => Ok(Some((base, Config { rules: vec![], ..config }))),
+        Ok(config) => Ok(Some((base, config))),
         Err(ConfigError { message, at, .. }) => {
             let at = at.map_or(String::new(), |(line, column)| format!(":{line}:{column}"));
             Err(format!("`{relative}`{at}: {message}"))
