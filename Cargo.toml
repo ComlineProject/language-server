@@ -51,7 +51,7 @@ semver = "1"
 
 # Document formatting, the same formatter `comline fmt` runs. Pinned to a
 # rev on the same `comline-core` rev as above, so there's one core.
-comline-formatter = { git = "https://github.com/ComlineProject/formatter", rev = "4fa09474a7ca51338d9400cca4f518590761567b" }
+comline-formatter = { git = "https://github.com/ComlineProject/formatter", rev = "fd12ca32743434d475579a99d99872a7560cd1ea" }
 
 # `server`-only.
 tower-lsp = { version = "0.20.0", optional = true }
