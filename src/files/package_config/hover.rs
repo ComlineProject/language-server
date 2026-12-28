@@ -1,21 +1,37 @@
-//! Package configuration hover handler - provides type information on hover
-// Hover for `.idp` `settings = { ... }` blocks and the languages declared in
-// `code_generation`. Everywhere else in `.idp` this is `None`, and hover is
-// `handlers::connections`' or the client-side text-heuristic's (`idpSchema.ts`).
-//
-// Position resolution works entirely against the raw parsed `Congregation`,
-// the same way `.ids`'s hover works against the raw `Document`, never
-// touching `FrozenUnit`/IR: a manifest a build refuses still has its hovers.
+//! Hover in a `config.idp`: on its `settings` blocks, the languages declared in
+//! `code_generation`, and the sets in `connections`. Everywhere else it's the
+//! client's (`idpSchema.ts`).
+//!
+//! All of it works against the raw parsed text, the same way a schema's hover
+//! does, never touching `FrozenUnit`/IR: a manifest a build refuses still has
+//! its hovers.
 
-use crate::handlers::{code, hover, recognized_keys};
-use crate::parser;
-use crate::util::{in_comment_or_string, position_to_offset};
 use comline_core::package::config::idl::grammar::{Assignment, Key, Value};
 use comline_core::settings::catalog;
 use lsp_types::{Hover, MarkedString, Position};
 use rust_sitter::Spanned;
 
-pub fn get_idp_hover_info(source: &str, position: Position) -> Option<Hover> {
+use crate::analysis::connections::{self, declared_table, Set};
+use crate::analysis::project::Project;
+use crate::analysis::source::ProjectSource;
+use crate::handlers::connections::set_hover;
+use crate::handlers::{self, code, recognized_keys};
+use crate::parser;
+use crate::util::{in_comment_or_string, position_to_offset};
+
+/// Hover in `text`, a `config.idp`. `files` is the package's, as the editor sees
+/// it: only asked for where the text alone doesn't answer.
+pub fn hover<S: ProjectSource>(
+    text: &str,
+    position: Position,
+    files: impl FnOnce() -> Vec<S>,
+) -> Option<Hover> {
+    text_hover(text, position).or_else(|| connections_hover(text, position, &files()))
+}
+
+/// Hover on what the text says without the package's schemas: a `settings`
+/// block, or a declared language.
+fn text_hover(source: &str, position: Position) -> Option<Hover> {
     let offset = position_to_offset(source, position)?;
     if in_comment_or_string(source, offset) {
         return None;
@@ -56,7 +72,7 @@ fn language_hover(assignments: &[Spanned<Assignment>], offset: usize) -> Option<
     let key = entry.key.text();
     let (language, version) = key.split_once('#')?;
     let summary = crate::analysis::generation::summary(language, version)?;
-    Some(hover(vec![MarkedString::from_markdown(summary)]))
+    Some(handlers::hover(vec![MarkedString::from_markdown(summary)]))
 }
 
 /// The assignment in `assignments` the cursor is in - named `key`, if given.
@@ -125,26 +141,61 @@ fn entry_hover(path: &[String], value: &Value) -> Hover {
         ));
     }
 
-    hover(contents)
+    handlers::hover(contents)
 }
 
 /// Cursor on `settings` itself or on any intermediate group key (e.g.
 /// `validators`) — not a specific leaf. Shows the recognized-shapes
 /// catalog, the same listing `.ids`'s block-level settings hover shows.
 fn group_hover(path: &[String]) -> Hover {
-    hover(vec![code(path.join(".")), recognized_keys()])
+    handlers::hover(vec![code(path.join(".")), recognized_keys()])
+}
+
+/// Hover on a set's entry in `config.idp`'s `connections` (`manifest` is its
+/// text, `files` the package's, as the editor sees it).
+fn connections_hover<S: ProjectSource>(
+    manifest: &str,
+    position: Position,
+    files: &[S],
+) -> Option<Hover> {
+    let offset = position_to_offset(manifest, position)?;
+    if in_comment_or_string(manifest, offset) {
+        return None;
+    }
+    let entry = declared_table(manifest)
+        .into_iter()
+        .find(|entry| entry.span.0 <= offset && offset <= entry.span.1)?;
+    let mut sets = connections::sets_of(None, files);
+    // The text in the buffer, whatever `files` hold of the manifest.
+    let table = declared_table(manifest);
+    for set in &mut sets {
+        set.entry = table.iter().find(|e| e.name == set.name).cloned();
+    }
+    let set = sets
+        .into_iter()
+        .find(|set| set.name == entry.name)
+        .unwrap_or(Set {
+            name: entry.name.clone(),
+            members: vec![],
+            entry: Some(entry),
+        });
+    let wire = connections::wire_of(&Project::new(files.iter()));
+    Some(set_hover(&set, wire.as_ref()))
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::hover_text;
     use lsp_types::HoverContents;
+
+    use super::*;
+    use crate::test_support::connections::{package, MANIFEST};
+    use crate::test_support::hover_text;
+    use crate::util::offset_to_position;
 
     #[test]
     fn hovering_a_declared_language_shows_what_its_generator_supports() {
         let source = "congregation app\nspecification_version = 1\n\ncode_generation = {\n    languages = {\n        rust#1.85.0 = {}\n    }\n}\n";
-        let hover =
-            get_idp_hover_info(source, Position::new(5, 10)).expect("a hover on `rust#1.85.0`");
+        let hover = text_hover(source, Position::new(5, 10)).expect("a hover on `rust#1.85.0`");
         let HoverContents::Array(parts) = hover.contents else {
             panic!("an array")
         };
@@ -156,11 +207,8 @@ mod tests {
 
         // A language this build can't generate: nothing to say.
         let other = source.replace("rust#1.85.0", "python#3.11.0");
-        assert!(get_idp_hover_info(&other, Position::new(5, 10)).is_none());
+        assert!(text_hover(&other, Position::new(5, 10)).is_none());
     }
-
-    use super::*;
-    use crate::util::offset_to_position;
 
     #[test]
     fn hover_on_the_settings_keyword_shows_the_group_catalog() {
@@ -168,7 +216,7 @@ mod tests {
         let offset = source.find("settings").unwrap();
         let position = offset_to_position(source, offset);
 
-        let hover = get_idp_hover_info(source, position).expect("hover should resolve");
+        let hover = text_hover(source, position).expect("hover should resolve");
         let text = hover_text(hover);
         assert!(text.contains("recognized keys"), "got: {text}");
     }
@@ -179,7 +227,7 @@ mod tests {
         let offset = source.find("validators").unwrap();
         let position = offset_to_position(source, offset);
 
-        let hover = get_idp_hover_info(source, position).expect("hover should resolve");
+        let hover = text_hover(source, position).expect("hover should resolve");
         let text = hover_text(hover);
         assert!(text.contains("settings.validators"), "got: {text}");
         assert!(text.contains("recognized keys"), "got: {text}");
@@ -191,7 +239,7 @@ mod tests {
         let offset = source.find("allowed").unwrap();
         let position = offset_to_position(source, offset);
 
-        let hover = get_idp_hover_info(source, position).expect("hover should resolve");
+        let hover = text_hover(source, position).expect("hover should resolve");
         let text = hover_text(hover);
         assert!(
             text.contains("settings.validators.allowed = false"),
@@ -207,7 +255,7 @@ mod tests {
         let offset = source.find("dependencies").unwrap();
         let position = offset_to_position(source, offset);
 
-        assert!(get_idp_hover_info(source, position).is_none());
+        assert!(text_hover(source, position).is_none());
     }
 
     #[test]
@@ -216,7 +264,7 @@ mod tests {
         let offset = source.find("settings").unwrap();
         let position = offset_to_position(source, offset);
 
-        assert!(get_idp_hover_info(source, position).is_none());
+        assert!(text_hover(source, position).is_none());
     }
 
     #[test]
@@ -225,6 +273,21 @@ mod tests {
         let offset = source.find("settings").unwrap();
         let position = offset_to_position(source, offset);
 
-        assert!(get_idp_hover_info(source, position).is_none());
+        assert!(text_hover(source, position).is_none());
+    }
+
+    #[test]
+    fn hovering_a_tables_entry_shows_its_set() {
+        let manifest = format!(
+            "{MANIFEST}connections = {{\n    admin = {{ wire = {{ envelope = \"comline.call@3\" }} }}\n}}\n"
+        );
+        let files = package(&manifest);
+        let line = manifest.lines().position(|l| l.contains("admin")).unwrap() as u32;
+        let hover = connections_hover(&manifest, Position::new(line, 6), &files).expect("a hover");
+        let text = hover_text(hover);
+        assert!(text.contains("@connection = admin"), "{text}");
+        assert!(text.contains("`Ops`, `Health`"), "{text}");
+        // Off the key, the client's.
+        assert!(connections_hover(&manifest, Position::new(line, 25), &files).is_none());
     }
 }

@@ -111,3 +111,33 @@ pub fn write_tree<P: AsRef<Path>, T: AsRef<[u8]>>(
         std::fs::write(path, text).unwrap();
     }
 }
+
+/// A package whose protocols name two sets of connections.
+pub mod connections {
+    use lsp_types::Url;
+
+    use crate::analysis::source::SourceFile;
+
+    pub const MANIFEST: &str =
+        "congregation app\nspecification_version = 1\nwire = { handshake = \"comline.handshake@2\" }\n";
+
+    fn file(path: &str, text: &str) -> SourceFile {
+        SourceFile::local(
+            Url::parse(&format!("file:///pkg/{path}")).unwrap(),
+            text.to_string(),
+        )
+    }
+
+    const OPS: &str = "@connection = admin\nprotocol Ops {\n    function restart();\n}\n";
+    const HEALTH: &str =
+        "@connection = [admin, public]\nprotocol Health {\n    function ping();\n}\n";
+
+    /// `admin` with both protocols and `public` with one, under `manifest`.
+    pub fn package(manifest: &str) -> Vec<SourceFile> {
+        vec![
+            file("config.idp", manifest),
+            file("src/ops.ids", OPS),
+            file("src/health.ids", HEALTH),
+        ]
+    }
+}
