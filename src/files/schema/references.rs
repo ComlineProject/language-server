@@ -1,7 +1,7 @@
 // References handler - finds all usages of a symbol
 
-use crate::analysis::project::Project;
-use crate::analysis::source::ProjectSource;
+use crate::project::source::ProjectSource;
+use crate::project::Project;
 use crate::util::position_to_offset;
 use lsp_types::{Location, Position, Url};
 

@@ -12,13 +12,13 @@ use comline_core::schema::idl::module_docs::module_docs;
 use comline_core::schema::ir::compiler::references::{locate, names_written, Role, Scope};
 use lsp_types::{Location, SymbolKind, Url};
 
-use crate::analysis::import_check;
-use crate::analysis::imports::{self, ResolvedUse};
-use crate::analysis::manifest::{self, DeclaredDependency};
-use crate::analysis::names::Names;
-use crate::analysis::parse_cache;
-use crate::analysis::source::{self, ProjectSource};
-use crate::analysis::symbols::{self, Namespace, Symbol, SymbolTable};
+use crate::project::import_check;
+use crate::project::imports::{self, ResolvedUse};
+use crate::project::manifest::{self, DeclaredDependency};
+use crate::project::names::Names;
+use crate::project::parse_cache;
+use crate::project::source::{self, ProjectSource};
+use crate::project::symbols::{self, Namespace, Symbol, SymbolTable};
 use crate::util::{
     byte_range_to_lsp_range, clamped, code_only, follows_keyword, path_at, word_occurrences,
 };
@@ -97,7 +97,7 @@ pub struct Project<'a> {
     pub edition: comline_core::edition::Edition,
     /// The entries of `config.idp`'s `connections` table (core#301): the
     /// sets it states a wire for.
-    pub connections: Vec<crate::analysis::connections::TableEntry>,
+    pub connections: Vec<crate::project::connections::TableEntry>,
 }
 
 /// A declaration a name refers to: which file (an index into
@@ -123,7 +123,7 @@ pub struct Reference {
 
 impl<'a> Project<'a> {
     /// A project over `files`. Schemas are parsed through
-    /// [`parse_cache`](crate::analysis::parse_cache); the ones that don't
+    /// [`parse_cache`](crate::project::parse_cache); the ones that don't
     /// parse are left out of [`Project::docs`] (their namespaces kept in
     /// [`Project::unparsed`]). A manifest (`config.idp`) among them supplies
     /// [`Project::dependencies`].
@@ -222,7 +222,7 @@ impl<'a> Project<'a> {
                         project.languages = manifest::declared_languages(input.text);
                         project.edition = manifest::declared_edition(input.text);
                         project.connections =
-                            crate::analysis::connections::declared_table(input.text);
+                            crate::project::connections::declared_table(input.text);
                         let frozen = manifest::frozen_config(
                             input.text,
                             source::disk_path(input.uri).as_deref(),
@@ -633,7 +633,7 @@ fn occurrences_in(source: &str, span: (usize, usize), name: &str) -> Vec<usize> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::source::SourceFile;
+    use crate::project::source::SourceFile;
 
     /// What the name `written` refers to in `docs[doc]`.
     fn resolve(project: &Project, doc: usize, written: &str) -> Option<Target> {

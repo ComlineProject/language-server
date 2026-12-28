@@ -18,10 +18,10 @@ use lsp_types::{CompletionItem, CompletionItemKind, InsertTextFormat, Url};
 use std::collections::BTreeSet;
 
 use super::{imported_detail, unimported_item, uses_in};
-use crate::analysis::import_check::{self, declares_validator, Target};
-use crate::analysis::project::{Project, ProjectDoc};
-use crate::analysis::source::ProjectSource;
 use crate::parser;
+use crate::project::import_check::{self, declares_validator, Target};
+use crate::project::source::ProjectSource;
+use crate::project::{Project, ProjectDoc};
 use crate::util::{code_only, matching_brace};
 
 /// Validator names for an entry of the list.

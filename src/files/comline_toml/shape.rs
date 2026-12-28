@@ -14,7 +14,7 @@ use super::codes::{
 };
 use super::schema::{deref, schema};
 use super::suggest::{closest, quoted_closest};
-use crate::analysis::components::{self, Unusable};
+use crate::project::components::{self, Unusable};
 
 /// The package a `comline.toml` names (`package = "../api"`, or
 /// `package = { path = "../api" }`), as written: relative to the file's

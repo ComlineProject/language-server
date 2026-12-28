@@ -6,7 +6,7 @@ use comline_core::wire::{WireKind, WireMapping as Suggested};
 use lsp_types::{HoverContents, Position};
 
 use super::{hover, Context, KnownWireEntry};
-use crate::analysis::manifest::DeclaredLanguage;
+use crate::project::manifest::DeclaredLanguage;
 
 /// A package declaring rust, with an envelope of `acme`'s in view.
 pub fn rust_package() -> Context {

@@ -30,14 +30,14 @@ A Language Server Protocol (LSP) implementation for [Comline](https://github.com
 
 The crate is also an **analysis library**. `--no-default-features` drops the
 `server` feature (`tower-lsp`, `tokio`, the doc store, the `comline-lsp` bin),
-leaving `parser` + `analysis` + `files` over `lsp-types` and `comline-core` —
+leaving `parser` + `project` + `files` over `lsp-types` and `comline-core` —
 which **builds for `wasm32-unknown-unknown`**. The Comline playground links it
 that way so its browser editor runs the *same* diagnostics, hover, completion
 and highlighting as the LSP.
 
 No generator is linked. The server finds the installed ones; where there's no
 store, as in a browser, the program linking the library passes its own to
-`analysis::components::provide` before checking anything. Without that, a declared
+`project::components::provide` before checking anything. Without that, a declared
 language only says that its generator isn't installed.
 
 ## Installation
@@ -323,8 +323,8 @@ src/
 ├── formatting.rs        # Formatting a schema or a `config.idp`
 ├── markup.rs            # What hovers and completions are made of
 ├── util.rs              # Positions, comments and strings, identifiers
-├── analysis/            # What a package means
-│   ├── project.rs       # Its files, parsed, and what a name in them refers to
+├── project/             # What a package means
+│   ├── view.rs          # Its files, parsed, and what a name in them refers to
 │   ├── names.rs         # What a type name names, by core's rule
 │   ├── import_check.rs  # Missing and unresolved `use`s
 │   ├── wire.rs          # Its `wire`, and what its protocols give up with it

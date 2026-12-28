@@ -1,15 +1,15 @@
 // Code actions handler - provides quick fixes and refactorings
 
+use crate::core_diagnostics::fix_actions;
 use crate::files::schema::diagnostics::{
     DUPLICATE_BLOCK, DUPLICATE_DECLARATION, MESSAGE_NOT_INTERPOLATED, UNRESOLVED_IMPORT,
 };
-use crate::analysis::import_check;
-use crate::analysis::imports::add_use_edit;
-use crate::analysis::project::Project;
-use crate::analysis::source::ProjectSource;
-use crate::analysis::symbols::{Namespace, Symbol};
-use crate::core_diagnostics::fix_actions;
 use crate::files::schema::rename;
+use crate::project::import_check;
+use crate::project::imports::add_use_edit;
+use crate::project::source::ProjectSource;
+use crate::project::symbols::{Namespace, Symbol};
+use crate::project::Project;
 use crate::util::{byte_range_to_lsp_range, file_edit, overlaps, position_to_offset};
 use comline_core::schema::ir::compiler::references::NOT_IN_SCOPE;
 use lsp_types::{
@@ -251,7 +251,7 @@ fn duplicate_name_actions<S: ProjectSource>(
 
 /// The keyword a declaration of this kind is written with. `SymbolKind` is
 /// what the outline needs; several of its values stand in for something
-/// Comline names differently (see `analysis::symbols`), so this maps back.
+/// Comline names differently (see `project::symbols`), so this maps back.
 fn keyword_of(kind: SymbolKind) -> &'static str {
     match kind {
         SymbolKind::STRUCT => "struct",
@@ -454,12 +454,12 @@ mod tests {
     fn a_missing_validator_import_gets_an_add_use_fix() {
         let api = "@validators = [StringBounds()]\ntype FixedNum = string\n";
         let api_uri = Url::parse("file:///pkg/src/api.ids").unwrap();
-        let mut files = vec![crate::analysis::source::SourceFile::local(
+        let mut files = vec![crate::project::source::SourceFile::local(
             api_uri.clone(),
             api.to_string(),
         )];
-        files.extend(crate::analysis::stdlib::files(
-            &crate::analysis::stdlib::root(),
+        files.extend(crate::project::stdlib::files(
+            &crate::project::stdlib::root(),
         ));
 
         let cursor = Range::new(Position::new(0, 18), Position::new(0, 18));
@@ -479,12 +479,12 @@ mod tests {
     fn a_bare_validator_name_gets_the_same_fix() {
         let api = "@validators = [StringBounds]\ntype FixedNum = string\n";
         let api_uri = Url::parse("file:///pkg/src/api.ids").unwrap();
-        let mut files = vec![crate::analysis::source::SourceFile::local(
+        let mut files = vec![crate::project::source::SourceFile::local(
             api_uri.clone(),
             api.to_string(),
         )];
-        files.extend(crate::analysis::stdlib::files(
-            &crate::analysis::stdlib::root(),
+        files.extend(crate::project::stdlib::files(
+            &crate::project::stdlib::root(),
         ));
 
         let cursor = Range::new(Position::new(0, 18), Position::new(0, 18));
@@ -635,8 +635,8 @@ mod tests {
         );
     }
 
-    fn package_with_dependency(active_uri: &str) -> Vec<crate::analysis::source::SourceFile> {
-        use crate::analysis::source::SourceFile;
+    fn package_with_dependency(active_uri: &str) -> Vec<crate::project::source::SourceFile> {
+        use crate::project::source::SourceFile;
         let _ = active_uri;
         vec![
             SourceFile::local(
@@ -678,8 +678,8 @@ mod tests {
 #[cfg(test)]
 mod duplicate_name_tests {
     use super::*;
-    use crate::analysis::source::SourceFile;
     use crate::core_diagnostics::generate_diagnostics;
+    use crate::project::source::SourceFile;
     use lsp_types::{CodeActionContext, Position, TextDocumentIdentifier};
 
     const THREE_TESTS: &str = "struct Test {\n    a: string\n}\n\n\
@@ -969,7 +969,7 @@ mod duplicate_name_tests {
 #[cfg(test)]
 mod own_schema_path_tests {
     use super::*;
-    use crate::analysis::source::SourceFile;
+    use crate::project::source::SourceFile;
     use crate::test_support::project_diagnostics;
     use lsp_types::{CodeActionContext, Position, TextDocumentIdentifier};
 
@@ -1122,7 +1122,7 @@ mod own_schema_path_tests {
 #[cfg(test)]
 mod reference_tests {
     use super::*;
-    use crate::analysis::source::SourceFile;
+    use crate::project::source::SourceFile;
     use crate::test_support::project_diagnostics;
     use lsp_types::{CodeActionContext, Position, TextDocumentIdentifier};
 

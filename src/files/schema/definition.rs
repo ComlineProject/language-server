@@ -1,8 +1,8 @@
 // Definition handler - provides go-to-definition functionality
 
-use crate::analysis::modules;
-use crate::analysis::project::Project;
-use crate::analysis::source::ProjectSource;
+use crate::project::modules;
+use crate::project::source::ProjectSource;
+use crate::project::Project;
 use crate::util::position_to_offset;
 use lsp_types::{GotoDefinitionResponse, Location, Position, Range, Url};
 
@@ -323,8 +323,8 @@ struct User {
         assert_eq!(location.uri, active_uri);
     }
 
-    fn package_with_dependency(active_uri: &str) -> Vec<crate::analysis::source::SourceFile> {
-        use crate::analysis::source::SourceFile;
+    fn package_with_dependency(active_uri: &str) -> Vec<crate::project::source::SourceFile> {
+        use crate::project::source::SourceFile;
         let _ = active_uri;
         vec![
             SourceFile::local(
@@ -359,22 +359,22 @@ struct User {
 
     // ---- go-to-definition on a module path segment ----
 
-    fn local(path: &str, text: &str) -> crate::analysis::source::SourceFile {
-        crate::analysis::source::SourceFile::local(
+    fn local(path: &str, text: &str) -> crate::project::source::SourceFile {
+        crate::project::source::SourceFile::local(
             Url::parse(&format!("file:///pkg/{path}")).unwrap(),
             text.to_string(),
         )
     }
 
     /// The files of a multi-schema package, plus std.
-    fn documented_package() -> Vec<crate::analysis::source::SourceFile> {
+    fn documented_package() -> Vec<crate::project::source::SourceFile> {
         let mut files = vec![
             local("src/types.ids", "struct User {\n    id: u64\n}\n"),
             local("src/api.ids", "struct Root {\n    id: u64\n}\n"),
             local("src/api/common.ids", "struct Error {\n    code: u32\n}\n"),
         ];
-        files.extend(crate::analysis::stdlib::files(
-            &crate::analysis::stdlib::root(),
+        files.extend(crate::project::stdlib::files(
+            &crate::project::stdlib::root(),
         ));
         files
     }
@@ -465,7 +465,7 @@ struct User {
     // ---- go-to-definition on error/validator/settings declarations ----
     //
     // These three kinds used to be entirely absent from the symbol table
-    // (`analysis::symbols::build_symbol_table` skipped them outright), so a
+    // (`project::symbols::build_symbol_table` skipped them outright), so a
     // reference to one - a `@validators = [StringBounds(...)]` annotation,
     // a `! NotFound` throws clause - resolved to nothing at all, even
     // though the declaration was right there in the same file.

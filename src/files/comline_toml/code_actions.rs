@@ -8,7 +8,7 @@ use serde_json::Value as Json;
 
 use super::codes::FIX_DECLARE_LANGUAGE;
 use super::shape::analyse;
-use crate::analysis::generation;
+use crate::project::generation;
 use crate::util::{
     byte_range_to_lsp_range, code_only, file_edit, matching_brace, position_to_offset,
     word_occurrences,

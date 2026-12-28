@@ -7,7 +7,7 @@
 //! A path is resolved the way the build resolves it, relative prefixes
 //! through core's own `ImportResolver`, so what's offered is what
 //! `comline package check` accepts. Each module and declaration offered carries its
-//! docs (`//!` and `///`), read through `analysis::modules`, the same view
+//! docs (`//!` and `///`), read through `project::modules`, the same view
 //! hover uses.
 
 use comline_core::schema::idl::vocabulary::{self, KeywordKind};
@@ -16,12 +16,12 @@ use lsp_types::{
     TextEdit, Url,
 };
 
-use crate::analysis::manifest::DependencyKind;
-use crate::analysis::modules::{self, ChildModule, DeclKind, Declared};
-use crate::analysis::project::Project;
-use crate::analysis::source::ProjectSource;
-use crate::analysis::stdlib;
 use crate::markup::{markdown, trigger_suggest};
+use crate::project::manifest::DependencyKind;
+use crate::project::modules::{self, ChildModule, DeclKind, Declared};
+use crate::project::source::ProjectSource;
+use crate::project::stdlib;
+use crate::project::Project;
 use crate::util::{byte_range_to_lsp_range, code_only, is_identifier, is_partial_identifier};
 
 /// How many lines up a `{ ... }` list is followed, looking for its `use`.
@@ -374,8 +374,8 @@ fn edit(range: Range, new_text: &str) -> CompletionTextEdit {
 mod tests {
     use super::*;
     use lsp_types::Documentation;
-    use crate::analysis::source::SourceFile;
     use crate::files::schema::completion::get_completions_with_project;
+    use crate::project::source::SourceFile;
     use crate::util::offset_to_position;
 
     fn path(
@@ -706,8 +706,8 @@ mod tests {
     fn std_completes_like_a_dependency() {
         let uri = Url::parse("file:///pkg/src/api/b.ids").unwrap();
         let mut files = package();
-        files.extend(crate::analysis::stdlib::files(
-            &crate::analysis::stdlib::root(),
+        files.extend(crate::project::stdlib::files(
+            &crate::project::stdlib::root(),
         ));
         let at = |source: &str| {
             let mut items = get_completions_with_project(
@@ -776,8 +776,8 @@ mod tests {
                 vec!["shared".to_string(), "models".to_string()],
             ),
         ];
-        files.extend(crate::analysis::stdlib::files(
-            &crate::analysis::stdlib::root(),
+        files.extend(crate::project::stdlib::files(
+            &crate::project::stdlib::root(),
         ));
         files
     }

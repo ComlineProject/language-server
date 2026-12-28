@@ -5,8 +5,8 @@ use lsp_types::{CompletionItem, CompletionItemKind, InsertTextFormat, Position};
 
 use super::context::{describe_wire_entry, Context, KnownWireEntry};
 use super::schema;
-use crate::analysis::components;
 use crate::markup::markdown;
+use crate::project::components;
 use crate::util::position_to_offset;
 
 /// The table the line at `line` is in, as a schema path, from the nearest
@@ -244,7 +244,7 @@ mod tests {
 
     use super::super::test_support::{hover_text, rust_package};
     use super::*;
-    use crate::analysis::components::tests::TestStore;
+    use crate::project::components::tests::TestStore;
 
     fn labels(items: &[CompletionItem]) -> Vec<&str> {
         items.iter().map(|i| i.label.as_str()).collect()

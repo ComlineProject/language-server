@@ -1,7 +1,7 @@
 //! Parsed trees, reused across requests until a file's text changes.
 //!
 //! Every request (and every diagnostics refresh, on each keystroke) builds a
-//! [`crate::analysis::project::Project`] over the whole package, and parsing
+//! [`crate::project::Project`] over the whole package, and parsing
 //! dominates that cost - about 45ms for a 200-file package in a release
 //! build, against about 3ms for every file's diagnostics. Keeping the last
 //! parse per file makes a rebuild cost only the files that changed.

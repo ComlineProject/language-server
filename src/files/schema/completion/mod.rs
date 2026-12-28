@@ -9,17 +9,17 @@ mod tests;
 
 use std::collections::BTreeSet;
 
-use crate::analysis::import_check::{self, declares_type, file_name, is_type_kind, Target};
-use crate::analysis::import_check::use_path;
-use crate::analysis::imports::{self, add_use_edit, ResolvedUse};
-use crate::analysis::names;
-use crate::analysis::project::{Project, ProjectDoc};
-use crate::analysis::source::ProjectSource;
-use crate::analysis::stdlib;
-use crate::analysis::symbols;
-use crate::analysis::symbols::Namespace;
 use crate::markup::trigger_suggest;
 use crate::parser;
+use crate::project::import_check::{self, declares_type, file_name, is_type_kind, Target};
+use crate::project::import_check::use_path;
+use crate::project::imports::{self, add_use_edit, ResolvedUse};
+use crate::project::names;
+use crate::project::source::ProjectSource;
+use crate::project::stdlib;
+use crate::project::symbols;
+use crate::project::symbols::Namespace;
+use crate::project::{Project, ProjectDoc};
 use crate::util::{code_only, in_comment_or_string, is_declaration_keyword, position_to_offset};
 use comline_core::config_value::{self, ValueType};
 use comline_core::schema::idl::annotations::{self, AnnotationScope};
@@ -190,7 +190,7 @@ fn completions_at<S: ProjectSource>(
         CompletionContext::ConnectionSet { written } => {
             // The package's sets, as its protocols write them, less what
             // this very annotation says (it is being typed).
-            let sets = crate::analysis::connections::sets_of(Some((source, Some(offset))), other_files);
+            let sets = crate::project::connections::sets_of(Some((source, Some(offset))), other_files);
             completions.extend(crate::files::schema::connections::set_names(&sets, &written));
         }
         CompletionContext::ValidatorArgument { validator, written } => {
@@ -1185,7 +1185,7 @@ fn effective_settings<S: ProjectSource>(
     use comline_core::schema::ir::compiler::Compile;
     use comline_core::settings::effective::{effective_schema_settings, schema_settings};
 
-    let package = crate::analysis::manifest::package_settings(other_files);
+    let package = crate::project::manifest::package_settings(other_files);
 
     // The half-typed annotation the cursor is on does not parse, and a
     // document with one parse error is no document at all - so asking

@@ -10,7 +10,7 @@
 //! The package's own manifest, `config.idp`, can be part of the view too:
 //! that's where the analysis learns which dependencies are declared, so a
 //! `use` of one it has no files for isn't mistaken for a typo. What it says is
-//! read in `analysis::manifest`.
+//! read in `project::manifest`.
 
 use lsp_types::Url;
 
@@ -98,7 +98,7 @@ pub fn own_manifest<S: ProjectSource>(files: &[S]) -> Option<&S> {
 }
 
 /// Where `uri` is on disk, if it is. [`Url::to_file_path`] doesn't exist on
-/// `wasm32-unknown-unknown` (see `analysis::imports`), where nothing is.
+/// `wasm32-unknown-unknown` (see `project::imports`), where nothing is.
 #[cfg(any(unix, windows, target_os = "redox", target_os = "wasi"))]
 pub fn disk_path(uri: &Url) -> Option<std::path::PathBuf> {
     uri.to_file_path().ok()

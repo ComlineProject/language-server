@@ -73,7 +73,7 @@ fn test_parser_basic() {
 
 #[test]
 fn test_symbol_table() {
-    use comline_language_server::analysis::symbols::{Namespace, SymbolTable};
+    use comline_language_server::project::symbols::{Namespace, SymbolTable};
 
     let table = SymbolTable::new();
 

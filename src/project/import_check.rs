@@ -24,12 +24,12 @@ use comline_core::schema::ir::compiler::references::{
 use comline_core::utils::text::closest;
 use lsp_types::SymbolKind;
 
-use crate::analysis::imports::ResolvedUse;
-use crate::analysis::names::{self, Names};
-use crate::analysis::project::{Project, ProjectDoc};
-use crate::analysis::manifest::DependencyKind;
-use crate::analysis::stdlib;
-use crate::analysis::symbols::Namespace;
+use crate::project::imports::ResolvedUse;
+use crate::project::names::{self, Names};
+use crate::project::manifest::DependencyKind;
+use crate::project::stdlib;
+use crate::project::symbols::Namespace;
+use crate::project::{Project, ProjectDoc};
 use crate::util::{clamped, follows_keyword, word_occurrences};
 
 /// What [`check`] found for one file.
@@ -855,7 +855,7 @@ mod tests {
 
     // --- Resolution, with the package's manifest in the view ---
 
-    use crate::analysis::source::SourceFile;
+    use crate::project::source::SourceFile;
 
     const MANIFEST: &str = "congregation app\nspecification_version = 1\n\n\
         dependencies = {\n    \
@@ -894,8 +894,8 @@ mod tests {
                 vec!["shared".to_string(), "models".to_string()],
             ),
         ];
-        files.extend(crate::analysis::stdlib::files(
-            &crate::analysis::stdlib::root(),
+        files.extend(crate::project::stdlib::files(
+            &crate::project::stdlib::root(),
         ));
         let project = Project::new(files.iter());
         let check = check(&project, 0);

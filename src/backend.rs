@@ -4,11 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 //
-use crate::analysis::imports::namespace_of;
-use crate::analysis::names::Names;
-use crate::analysis::project::Project;
-use crate::analysis::source::{self, SourceFile};
-use crate::analysis::stdlib;
 use crate::core_diagnostics;
 use crate::dependencies;
 use crate::document::{Document, DocumentStore};
@@ -16,6 +11,11 @@ use crate::file_kind::FileKind;
 use crate::files::package_config::{self, DependencyCheck};
 use crate::files::{comline_toml, format_config, schema};
 use crate::parser;
+use crate::project::imports::namespace_of;
+use crate::project::names::Names;
+use crate::project::source::{self, SourceFile};
+use crate::project::stdlib;
+use crate::project::Project;
 use crate::workspace::{self, WorkspaceIndex};
 
 //
@@ -832,8 +832,8 @@ impl Backend {
     /// Re-check every open file and publish its diagnostics. All of them, not
     /// just the one that changed: whether a name is imported, or declared
     /// somewhere at all, depends on the other files of its package too
-    /// (`analysis::import_check`) - open or not - and what a `config.idp` says
-    /// on its schemas. Parsed trees come from `analysis::parse_cache`, so only
+    /// (`project::import_check`) - open or not - and what a `config.idp` says
+    /// on its schemas. Parsed trees come from `project::parse_cache`, so only
     /// changed files are re-parsed.
     async fn publish_diagnostics(&self) {
         let mut packages: BTreeMap<Option<String>, Vec<Document>> = BTreeMap::new();

@@ -1,5 +1,5 @@
 //! What's wrong with a package's `config.idp`: every check of one, together.
-//! What it declares is read in `analysis::manifest`.
+//! What it declares is read in `project::manifest`.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -13,12 +13,12 @@ use comline_core::schema::ir::validation;
 use comline_core::settings::SettingsSpans;
 use lsp_types::{Diagnostic, DiagnosticSeverity};
 
-use crate::analysis::manifest::{self, DeclaredLanguage};
-use crate::analysis::names::Names;
-use crate::analysis::wire::{freeze_given_up, package_wire};
-use crate::analysis::{connections, generation};
 use crate::core_diagnostics::{from_core, generate_diagnostics};
 use crate::parser;
+use crate::project::manifest::{self, DeclaredLanguage};
+use crate::project::names::Names;
+use crate::project::wire::{freeze_given_up, package_wire};
+use crate::project::{connections, generation};
 use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
 
 /// What checking a `config.idp` takes from its dependencies, on disk.
@@ -172,8 +172,8 @@ mod tests {
     use lsp_types::{NumberOrString, Url};
 
     use super::*;
-    use crate::analysis::project::Project;
-    use crate::analysis::source::SourceFile;
+    use crate::project::source::SourceFile;
+    use crate::project::Project;
     use crate::test_support::unverified::{code_of, files, ALLOWS, NO_HANDSHAKE, STRICT};
     use crate::test_support::{covered, fix_of};
 
