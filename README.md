@@ -30,7 +30,7 @@ A Language Server Protocol (LSP) implementation for [Comline](https://github.com
 
 The crate is also an **analysis library**. `--no-default-features` drops the
 `server` feature (`tower-lsp`, `tokio`, the doc store, the `comline-lsp` bin),
-leaving `parser` + `analysis` + `handlers` over `lsp-types` and `comline-core` —
+leaving `parser` + `analysis` + `files` over `lsp-types` and `comline-core` —
 which **builds for `wasm32-unknown-unknown`**. The Comline playground links it
 that way so its browser editor runs the *same* diagnostics, hover, completion
 and highlighting as the LSP.
@@ -320,33 +320,33 @@ src/
 ├── file_kind.rs         # Which kind of file one is, by its name
 ├── parser.rs            # Comline parser integration
 ├── core_diagnostics.rs  # Core's diagnostics as the editor shows them, and their fixes
+├── formatting.rs        # Formatting a schema or a `config.idp`
 ├── markup.rs            # What hovers and completions are made of
 ├── util.rs              # Positions, comments and strings, identifiers
 ├── analysis/            # What a package means
 │   ├── project.rs       # Its files, parsed, and what a name in them refers to
 │   ├── names.rs         # What a type name names, by core's rule
 │   ├── import_check.rs  # Missing and unresolved `use`s
-│   ├── diagnostics.rs   # Everything reported in a schema that parses
 │   ├── wire.rs          # Its `wire`, and what its protocols give up with it
 │   ├── source.rs        # What's known of each file, a dependency's too
 │   ├── manifest.rs      # What `config.idp` says
 │   ├── components.rs    # The generators `comline component` installed
 │   └── ...
-├── files/               # A folder for each kind of file, moving here one by one
-│   ├── comline_toml/    # `comline.toml`: diagnostics, completion, hover and fixes
-│   ├── format_config/   # `format.idf`: diagnostics, completion and hover
-│   └── package_config/  # `config.idp`: diagnostics, completion, hover and fixes
-└── handlers/            # LSP features of the others, a file or folder each
-    ├── completion/
-    ├── hovers/
-    ├── code_actions.rs
-    ├── definition.rs
-    ├── formatting.rs
-    ├── references.rs
-    ├── rename.rs
-    ├── semantic_tokens.rs
-    ├── symbols.rs       # Outline and workspace symbols
-    └── ...
+└── files/               # What the editor does with each kind of file, a folder each
+    ├── comline_toml/    # `comline.toml`: diagnostics, completion, hover and fixes
+    ├── format_config/   # `format.idf`: diagnostics, completion and hover
+    ├── package_config/  # `config.idp`: diagnostics, completion, hover and fixes
+    └── schema/          # `.ids`: those, and what only schemas have
+        ├── diagnostics.rs # Everything reported in a schema that parses
+        ├── completion/
+        ├── hover/
+        ├── code_actions.rs
+        ├── definition.rs
+        ├── references.rs
+        ├── rename.rs
+        ├── semantic_tokens.rs
+        ├── symbols.rs   # Outline and workspace symbols
+        └── ...
 ```
 
 ### Running Tests

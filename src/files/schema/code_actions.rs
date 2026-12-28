@@ -1,6 +1,6 @@
 // Code actions handler - provides quick fixes and refactorings
 
-use crate::analysis::diagnostics::{
+use crate::files::schema::diagnostics::{
     DUPLICATE_BLOCK, DUPLICATE_DECLARATION, MESSAGE_NOT_INTERPOLATED, UNRESOLVED_IMPORT,
 };
 use crate::analysis::import_check;
@@ -9,7 +9,7 @@ use crate::analysis::project::Project;
 use crate::analysis::source::ProjectSource;
 use crate::analysis::symbols::{Namespace, Symbol};
 use crate::core_diagnostics::fix_actions;
-use crate::handlers::rename;
+use crate::files::schema::rename;
 use crate::util::{byte_range_to_lsp_range, file_edit, overlaps, position_to_offset};
 use comline_core::schema::ir::compiler::references::NOT_IN_SCOPE;
 use lsp_types::{
@@ -164,7 +164,7 @@ pub fn get_code_actions_with_project<S: ProjectSource>(
 /// text - that gives the exact kind, name range and declaration range of
 /// every member of the collision, none of which survives a round trip
 /// through a message string. The ranges line up with the diagnostic anyway,
-/// because `analysis::diagnostics` narrows core's declaration-wide spans to
+/// because `diagnostics` narrows core's declaration-wide spans to
 /// these same name ranges.
 ///
 /// Neither fix is marked preferred. There is no right answer to which of
@@ -934,7 +934,7 @@ mod duplicate_name_tests {
     /// quick fixes that leave the source fixed (core#102).
     mod core_fixes {
         use super::*;
-        use crate::analysis::diagnostics::edition_diagnostics;
+        use crate::files::schema::diagnostics::edition_diagnostics;
         use crate::test_support::core_fixes::{apply, fixes};
         use comline_core::diagnostics::DiagnosticCode;
         use comline_core::edition::Edition;

@@ -8,14 +8,13 @@ use crate::analysis::imports::namespace_of;
 use crate::analysis::names::Names;
 use crate::analysis::project::Project;
 use crate::analysis::source::{self, SourceFile};
-use crate::analysis::{diagnostics, stdlib};
+use crate::analysis::stdlib;
 use crate::core_diagnostics;
 use crate::dependencies;
 use crate::document::{Document, DocumentStore};
 use crate::file_kind::FileKind;
 use crate::files::package_config::{self, DependencyCheck};
-use crate::files::{comline_toml, format_config};
-use crate::handlers;
+use crate::files::{comline_toml, format_config, schema};
 use crate::parser;
 use crate::workspace::{self, WorkspaceIndex};
 
@@ -361,7 +360,7 @@ impl LanguageServer for Backend {
                     SemanticTokensServerCapabilities::SemanticTokensOptions(
                         SemanticTokensOptions {
                             legend: SemanticTokensLegend {
-                                token_types: crate::handlers::semantic_tokens::LEGEND.to_vec(),
+                                token_types: schema::semantic_tokens::LEGEND.to_vec(),
                                 token_modifiers: vec![],
                             },
                             range: Some(false),
@@ -506,7 +505,7 @@ impl LanguageServer for Backend {
         &self,
         params: WorkspaceSymbolParams,
     ) -> Result<Option<Vec<SymbolInformation>>> {
-        use crate::handlers::symbols;
+        use crate::files::schema::symbols;
         let found = symbols::get_workspace_symbols(&self.all_project_files(), &params.query);
         Ok((!found.is_empty()).then_some(found))
     }
@@ -523,7 +522,7 @@ impl LanguageServer for Backend {
 
         Ok(match kind {
             FileKind::Schema => {
-                let found = handlers::hovers::ids::get_hover_info_with_project(
+                let found = schema::hover::get_hover_info_with_project(
                     &document.text,
                     &uri,
                     position,
@@ -532,7 +531,7 @@ impl LanguageServer for Backend {
                 // On a protocol's name, `@envelope` or `@handshake`: what it
                 // speaks and which guarantees it keeps, as `comline inspect`
                 // shows them.
-                handlers::protocol_summary::extend(
+                schema::protocol_summary::extend(
                     found,
                     &document.text,
                     &uri,
@@ -542,7 +541,7 @@ impl LanguageServer for Backend {
                     // another open file's, or `config.idp`'s).
                     || {
                         let open = self.documents.all();
-                        handlers::protocol_summary::unsaved_in_package(
+                        schema::protocol_summary::unsaved_in_package(
                             &uri,
                             open.iter().map(|d| (&d.uri, d.text.as_str())),
                         )
@@ -576,7 +575,7 @@ impl LanguageServer for Backend {
         };
 
         let items = match kind {
-            FileKind::Schema => handlers::completion::get_completions_with_project(
+            FileKind::Schema => schema::completion::get_completions_with_project(
                 &document.text,
                 &uri,
                 position,
@@ -612,7 +611,7 @@ impl LanguageServer for Backend {
         let other_files = self.other_project_files(&uri);
 
         // Use our definition handler
-        use crate::handlers::definition;
+        use crate::files::schema::definition;
         Ok(definition::find_definition_with_project(
             &document.text,
             &uri,
@@ -633,7 +632,7 @@ impl LanguageServer for Backend {
         };
 
         // Use our references handler
-        use crate::handlers::references;
+        use crate::files::schema::references;
         let refs = references::find_references_with_project(
             &document.text,
             &uri,
@@ -658,7 +657,7 @@ impl LanguageServer for Backend {
         };
 
         // Use our symbols handler
-        use crate::handlers::symbols;
+        use crate::files::schema::symbols;
         let doc_symbols = symbols::get_document_symbols(&document.text, &uri);
 
         Ok((!doc_symbols.is_empty()).then_some(DocumentSymbolResponse::Nested(doc_symbols)))
@@ -694,7 +693,7 @@ impl LanguageServer for Backend {
             }
         };
 
-        use crate::handlers::formatting;
+        use crate::formatting;
         match formatting::format_document(&document.text, language, &config.settings()) {
             Ok(edits) => Ok((!edits.is_empty()).then_some(edits)),
             // A syntax error is already a diagnostic; a rule conflict isn't.
@@ -723,7 +722,7 @@ impl LanguageServer for Backend {
         };
 
         // Use our rename handler
-        use crate::handlers::rename;
+        use crate::files::schema::rename;
         Ok(rename::rename_symbol_with_project(
             &document.text,
             &uri,
@@ -743,7 +742,7 @@ impl LanguageServer for Backend {
             return Ok(None);
         };
 
-        use crate::handlers::rename;
+        use crate::files::schema::rename;
         Ok(rename::prepare_rename_with_project(
             &document.text,
             &uri,
@@ -761,7 +760,7 @@ impl LanguageServer for Backend {
         };
 
         let actions = match kind {
-            FileKind::Schema => handlers::code_actions::get_code_actions_with_project(
+            FileKind::Schema => schema::code_actions::get_code_actions_with_project(
                 &document.text,
                 &uri,
                 &params,
@@ -803,7 +802,7 @@ impl LanguageServer for Backend {
         };
 
         // Use our semantic tokens handler directly
-        Ok(crate::handlers::semantic_tokens::get_semantic_tokens(
+        Ok(schema::semantic_tokens::get_semantic_tokens(
             &document.text,
             &uri,
         ))
@@ -887,7 +886,9 @@ impl Backend {
                 }
                 // In the project exactly when it parsed cleanly.
                 match project.index_of(&document.uri) {
-                    Some(index) => diagnostics::project_diagnostics_with(&project, &names, index),
+                    Some(index) => {
+                        schema::diagnostics::project_diagnostics_with(&project, &names, index)
+                    }
                     None => parser::parse(&document.text)
                         .map(|parsed| {
                             core_diagnostics::generate_diagnostics(&document.text, &parsed.errors)

@@ -10,7 +10,7 @@ use crate::analysis::names::Names;
 use crate::analysis::project::Project;
 use crate::analysis::source::ProjectSource;
 use crate::analysis::symbols::Symbol;
-use crate::handlers::annotation_hover::AnnotationHover;
+use crate::files::schema::annotation_hover::AnnotationHover;
 use crate::markup::{code, hover, recognized_keys};
 use crate::util::{byte_range_to_lsp_range, in_comment_or_string, position_to_offset, word_range_at};
 
@@ -71,7 +71,7 @@ pub fn get_hover_info_with_project<S: ProjectSource>(
     // A set named in a `@connection`: the protocols in it and what it runs
     // on. Read from the text too, so it works while the file doesn't parse.
     if let Some(set) = connections::set_at(source, offset) {
-        if let Some(hover) = crate::handlers::connections::set_hover_in(
+        if let Some(hover) = crate::files::schema::connections::set_hover_in(
             &set.name,
             Some((uri, source)),
             other_files,
