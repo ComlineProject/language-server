@@ -13,4 +13,3 @@ pub mod project;
 pub mod source;
 pub mod stdlib;
 pub mod symbols;
-pub mod comline_toml;

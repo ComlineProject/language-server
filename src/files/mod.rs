@@ -6,4 +6,5 @@
 //!
 //! [`FileKind`]: crate::file_kind::FileKind
 
+pub mod comline_toml;
 pub mod format_config;

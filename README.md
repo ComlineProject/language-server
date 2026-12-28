@@ -329,10 +329,10 @@ src/
 │   ├── source.rs        # What's known of each file, a dependency's too
 │   ├── manifest.rs      # What `config.idp` says
 │   ├── package_config.rs # What's wrong in a `config.idp`
-│   ├── comline_toml.rs  # What's wrong in a `comline.toml`
 │   ├── components.rs    # The generators `comline component` installed
 │   └── ...
 ├── files/               # A folder for each kind of file, moving here one by one
+│   ├── comline_toml/    # `comline.toml`: diagnostics, completion, hover and fixes
 │   └── format_config/   # `format.idf`: diagnostics, completion and hover
 └── handlers/            # LSP features of the others, a file or folder each
     ├── completion/

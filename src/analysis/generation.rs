@@ -9,7 +9,7 @@
 //! connection beyond generating (`comline_codegen::checks`): the protocols
 //! that disagree on one, and the bare method names that clash. The rest of
 //! those checks are about one target, and `comline.toml` shows them
-//! (`comline_toml`), over the same schemas ([`request`]).
+//! (`files::comline_toml`), over the same schemas ([`request`]).
 //!
 //! The tables are the installed generators' own ([`components`]), proven by their
 //! conformance suite; nothing is generated here. A declared language that has no
