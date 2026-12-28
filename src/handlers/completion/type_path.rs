@@ -23,6 +23,7 @@ use crate::analysis::project::Project;
 use crate::analysis::source::ProjectSource;
 use crate::analysis::symbols;
 use crate::handlers::completion::use_path;
+use crate::handlers::trigger_suggest;
 use crate::parser;
 use crate::util::{byte_range_to_lsp_range, segments_before, word_start};
 
@@ -130,7 +131,7 @@ fn module_item(child: &ChildModule, range: Range) -> CompletionItem {
             range,
             new_text: format!("{}::", child.name),
         }));
-        item.command = Some(use_path::trigger_suggest());
+        item.command = Some(trigger_suggest());
     }
     item
 }

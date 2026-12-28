@@ -2,7 +2,6 @@ pub mod code_actions;
 pub mod completion;
 pub mod connections;
 pub mod definition;
-pub mod format_config;
 pub mod formatting;
 pub mod references;
 pub mod rename;
@@ -14,7 +13,7 @@ pub mod hovers;
 pub mod protocol_summary;
 
 use comline_core::settings::catalog;
-use lsp_types::{Documentation, Hover, HoverContents, MarkedString, MarkupContent, MarkupKind};
+use lsp_types::{Command, Documentation, Hover, HoverContents, MarkedString, MarkupContent, MarkupKind};
 
 /// A hover of these blocks, over no particular range.
 pub(crate) fn hover(contents: Vec<MarkedString>) -> Hover {
@@ -45,4 +44,13 @@ pub(crate) fn markdown(text: impl Into<String>) -> Documentation {
         kind: MarkupKind::Markdown,
         value: text.into(),
     })
+}
+
+/// Opens the list again, on what the completed item leads to.
+pub(crate) fn trigger_suggest() -> Command {
+    Command {
+        title: "Suggest".to_string(),
+        command: "editor.action.triggerSuggest".to_string(),
+        arguments: None,
+    }
 }

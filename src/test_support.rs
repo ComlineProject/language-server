@@ -8,7 +8,7 @@ use lsp_types::{
     CompletionItem, Diagnostic, Hover, HoverContents, MarkedString, Position, TextEdit, Url,
 };
 
-use crate::util::position_to_offset;
+use crate::util::{offset_to_position, position_to_offset};
 
 /// The URI of the schema a test edits.
 pub fn test_uri() -> Url {
@@ -78,6 +78,14 @@ fn marked_text(marked: MarkedString) -> String {
         MarkedString::String(s) => s,
         MarkedString::LanguageString(ls) => ls.value,
     }
+}
+
+/// `text` without its `|`, and where that was.
+pub fn at_cursor(text: &str) -> (String, Position) {
+    let offset = text.find('|').unwrap();
+    let text = text.replacen('|', "", 1);
+    let position = offset_to_position(&text, offset);
+    (text, position)
 }
 
 /// `text` with `edit` applied.

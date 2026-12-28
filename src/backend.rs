@@ -9,10 +9,11 @@ use crate::analysis::names::Names;
 use crate::analysis::package_config::{self, DependencyCheck};
 use crate::analysis::project::Project;
 use crate::analysis::source::{self, SourceFile};
-use crate::analysis::{comline_toml, diagnostics, format_config, stdlib};
+use crate::analysis::{comline_toml, diagnostics, stdlib};
 use crate::dependencies;
 use crate::document::{Document, DocumentStore};
 use crate::file_kind::FileKind;
+use crate::files::format_config;
 use crate::handlers;
 use crate::parser;
 use crate::workspace::{self, WorkspaceIndex};
@@ -430,7 +431,7 @@ impl LanguageServer for Backend {
     async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
         let mut changed = false;
         let mut reindex: Vec<PathBuf> = Vec::new();
-        let mut format_config = false;
+        let mut recheck_format_configs = false;
 
         for change in params.changes {
             match FileKind::of(&change.uri) {
@@ -449,7 +450,7 @@ impl LanguageServer for Backend {
                 }
                 Some(FileKind::FormatConfig) => {
                     // An open formatter config may extend it.
-                    format_config = true;
+                    recheck_format_configs = true;
                     continue;
                 }
                 Some(FileKind::ComlineToml) | None => continue,
@@ -473,7 +474,7 @@ impl LanguageServer for Backend {
             self.dependency_checks.clear();
             self.publish_diagnostics().await;
         }
-        if format_config {
+        if recheck_format_configs {
             for uri in self.open_uris(FileKind::FormatConfig) {
                 self.publish_format_config_diagnostics(&uri).await;
             }
@@ -564,7 +565,7 @@ impl LanguageServer for Backend {
                 let context = self.comline_toml_context(&uri);
                 handlers::comline_toml::hover(&document.text, position, &context)
             }
-            FileKind::FormatConfig => handlers::format_config::hover(&document.text, position),
+            FileKind::FormatConfig => format_config::hover(&document.text, position),
         })
     }
 
@@ -596,7 +597,7 @@ impl LanguageServer for Backend {
                 let context = self.comline_toml_context(&uri);
                 handlers::comline_toml::completion(&document.text, position, &context)
             }
-            FileKind::FormatConfig => handlers::format_config::completion(&document.text, position),
+            FileKind::FormatConfig => format_config::completion(&document.text, position),
         };
         Ok((!items.is_empty()).then_some(CompletionResponse::Array(items)))
     }

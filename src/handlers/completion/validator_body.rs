@@ -17,7 +17,8 @@ use lsp_types::{CompletionItem, CompletionItemKind, InsertTextFormat};
 
 use comline_core::schema::idl::vocabulary;
 
-use super::{tokenize_prefix, use_path, Tok};
+use super::{tokenize_prefix, Tok};
+use crate::handlers::trigger_suggest;
 
 /// Where in a validator's body the cursor is.
 #[derive(Debug, PartialEq)]
@@ -255,7 +256,7 @@ pub(super) fn completions(body: Body) -> Option<Vec<CompletionItem>> {
                 kind: Some(CompletionItemKind::VARIABLE),
                 detail: Some("This validator's properties".to_string()),
                 insert_text: Some("params.".to_string()),
-                command: Some(use_path::trigger_suggest()),
+                command: Some(trigger_suggest()),
                 ..Default::default()
             },
         ],
