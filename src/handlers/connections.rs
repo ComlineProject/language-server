@@ -8,74 +8,12 @@
 //! and the wire it runs on - read from source (the frozen IR holds set
 //! membership only from IR format 4, core#319).
 
-use comline_core::schema::ir::package_wire::PackageWire;
-use lsp_types::{CompletionItem, CompletionItemKind, Hover, MarkedString};
+use lsp_types::{CompletionItem, CompletionItemKind, Hover};
 
-use crate::analysis::connections::{self, effective, pascal_case, Set};
+use crate::analysis::connections::{self, protocol_list, set_hover, Set};
 use crate::analysis::project::Project;
 use crate::analysis::source::ProjectSource;
-use crate::handlers::{code, hover, markdown};
-
-/// `` `A`, `B` `` for the protocols that name a set.
-pub(crate) fn protocol_list(members: &[String]) -> String {
-    members
-        .iter()
-        .map(|m| format!("`{m}`"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// What a set is and what it runs on, as a hover shows it. `wire` is the
-/// package's `wire`, where the manifest could be read.
-pub fn set_hover(set: &Set, wire: Option<&PackageWire>) -> Hover {
-    let mut contents = vec![
-        code(format!("@connection = {}", set.name)),
-        MarkedString::from_markdown(format!(
-            "A set of protocols that runs on a connection of its own. Generated code names \
-             it `{}_connection` (`{}Connection`), with its own `Services`, `connect` and \
-             `serve`, and its Hello lists only its members.",
-            set.name,
-            pascal_case(&set.name)
-        )),
-    ];
-
-    let mut lines = vec![match set.members.as_slice() {
-        [] => "- **members:** none yet: no protocol names it".to_string(),
-        [one] => format!("- **members:** {}", protocol_list(&[one.clone()])),
-        many => format!(
-            "- **members:** {} ({} protocols)",
-            protocol_list(many),
-            many.len()
-        ),
-    }];
-    if let Some(wire) = wire {
-        let effective = effective(set, wire);
-        let whose = |own: bool| {
-            if own {
-                "the set's own, in `connections`"
-            } else {
-                "the package's"
-            }
-        };
-        if let Some(format) = &effective.format {
-            lines.push(format!(
-                "- **format:** `{format}` (the set's own, in `connections`)"
-            ));
-        }
-        lines.push(format!(
-            "- **envelope:** `{}` ({})",
-            effective.envelope,
-            whose(effective.envelope_own)
-        ));
-        lines.push(format!(
-            "- **handshake:** `{}` ({})",
-            effective.handshake,
-            whose(effective.handshake_own)
-        ));
-    }
-    contents.push(MarkedString::from_markdown(lines.join("\n")));
-    hover(contents)
-}
+use crate::markup::markdown;
 
 /// The package's set `name`, with what `files` (the package's, its manifest
 /// among them) say of it; `source` is the file being edited, which `files`

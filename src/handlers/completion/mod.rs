@@ -18,7 +18,7 @@ use crate::analysis::source::ProjectSource;
 use crate::analysis::stdlib;
 use crate::analysis::symbols;
 use crate::analysis::symbols::Namespace;
-use crate::handlers::trigger_suggest;
+use crate::markup::trigger_suggest;
 use crate::parser;
 use crate::util::{code_only, in_comment_or_string, is_declaration_keyword, position_to_offset};
 use comline_core::config_value::{self, ValueType};

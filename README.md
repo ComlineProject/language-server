@@ -320,6 +320,7 @@ src/
 ├── file_kind.rs         # Which kind of file one is, by its name
 ├── parser.rs            # Comline parser integration
 ├── core_diagnostics.rs  # Core's diagnostics as the editor shows them, and their fixes
+├── markup.rs            # What hovers and completions are made of
 ├── util.rs              # Positions, comments and strings, identifiers
 ├── analysis/            # What a package means
 │   ├── project.rs       # Its files, parsed, and what a name in them refers to

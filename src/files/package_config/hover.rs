@@ -11,11 +11,10 @@ use comline_core::settings::catalog;
 use lsp_types::{Hover, MarkedString, Position};
 use rust_sitter::Spanned;
 
-use crate::analysis::connections::{self, declared_table, Set};
+use crate::analysis::connections::{self, declared_table, set_hover, Set};
 use crate::analysis::project::Project;
 use crate::analysis::source::ProjectSource;
-use crate::handlers::connections::set_hover;
-use crate::handlers::{self, code, recognized_keys};
+use crate::markup::{self, code, recognized_keys};
 use crate::parser;
 use crate::util::{in_comment_or_string, position_to_offset};
 
@@ -72,7 +71,7 @@ fn language_hover(assignments: &[Spanned<Assignment>], offset: usize) -> Option<
     let key = entry.key.text();
     let (language, version) = key.split_once('#')?;
     let summary = crate::analysis::generation::summary(language, version)?;
-    Some(handlers::hover(vec![MarkedString::from_markdown(summary)]))
+    Some(markup::hover(vec![MarkedString::from_markdown(summary)]))
 }
 
 /// The assignment in `assignments` the cursor is in - named `key`, if given.
@@ -141,14 +140,14 @@ fn entry_hover(path: &[String], value: &Value) -> Hover {
         ));
     }
 
-    handlers::hover(contents)
+    markup::hover(contents)
 }
 
 /// Cursor on `settings` itself or on any intermediate group key (e.g.
 /// `validators`) — not a specific leaf. Shows the recognized-shapes
 /// catalog, the same listing `.ids`'s block-level settings hover shows.
 fn group_hover(path: &[String]) -> Hover {
-    handlers::hover(vec![code(path.join(".")), recognized_keys()])
+    markup::hover(vec![code(path.join(".")), recognized_keys()])
 }
 
 /// Hover on a set's entry in `config.idp`'s `connections` (`manifest` is its
