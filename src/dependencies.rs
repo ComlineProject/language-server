@@ -177,7 +177,7 @@ fn entry_range(manifest: &str, name: &str) -> (usize, usize) {
 }
 
 /// A code-less diagnostic at byte `range` of `source`.
-pub(crate) fn diagnostic(
+fn diagnostic(
     source: &str,
     range: (usize, usize),
     severity: DiagnosticSeverity,
