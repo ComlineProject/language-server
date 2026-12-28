@@ -319,12 +319,14 @@ src/
 ├── dependencies.rs      # A package's dependencies, as found on disk
 ├── file_kind.rs         # Which kind of file one is, by its name
 ├── parser.rs            # Comline parser integration
+├── core_diagnostics.rs  # Core's diagnostics as the editor shows them, and their fixes
 ├── util.rs              # Positions, comments and strings, identifiers
 ├── analysis/            # What a package means
 │   ├── project.rs       # Its files, parsed, and what a name in them refers to
 │   ├── names.rs         # What a type name names, by core's rule
 │   ├── import_check.rs  # Missing and unresolved `use`s
-│   ├── diagnostics.rs   # Everything reported in a schema
+│   ├── diagnostics.rs   # Everything reported in a schema that parses
+│   ├── wire.rs          # Its `wire`, and what its protocols give up with it
 │   ├── source.rs        # What's known of each file, a dependency's too
 │   ├── manifest.rs      # What `config.idp` says
 │   ├── components.rs    # The generators `comline component` installed

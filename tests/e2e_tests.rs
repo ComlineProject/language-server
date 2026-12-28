@@ -1,6 +1,6 @@
 // End-to-end test demonstrating the parse → diagnostics flow
 
-use comline_language_server::analysis::diagnostics;
+use comline_language_server::core_diagnostics;
 use comline_language_server::parser;
 use lsp_types::DiagnosticSeverity;
 
@@ -16,7 +16,7 @@ struct User {
     let result = parser::parse(source).unwrap();
     assert!(!result.errors.is_empty(), "Should detect syntax error");
 
-    let diagnostics = diagnostics::generate_diagnostics(source, &result.errors);
+    let diagnostics = core_diagnostics::generate_diagnostics(source, &result.errors);
     assert!(!diagnostics.is_empty(), "Should generate diagnostics");
     assert_eq!(diagnostics[0].severity, Some(DiagnosticSeverity::ERROR));
 }
@@ -47,7 +47,7 @@ protocol UserService {
     let doc = result.document.unwrap();
     assert_eq!(doc.0.len(), 3);
 
-    let diagnostics = diagnostics::generate_diagnostics(source, &result.errors);
+    let diagnostics = core_diagnostics::generate_diagnostics(source, &result.errors);
     assert!(
         diagnostics.is_empty(),
         "Should have no diagnostics for valid code"

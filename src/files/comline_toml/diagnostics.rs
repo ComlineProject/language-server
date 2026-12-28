@@ -21,7 +21,7 @@ use super::schema::is_wire_key;
 use super::shape::{analyse, package_entry, range, Analysis, Problem};
 use super::suggest::quoted_closest;
 use crate::analysis::components::{self, Missing};
-use crate::analysis::diagnostics::lsp_severity;
+use crate::core_diagnostics::lsp_severity;
 use crate::analysis::{generation, manifest};
 use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
 

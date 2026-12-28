@@ -1,39 +1,31 @@
-// Diagnostic generation — parse errors, `comline-core`'s validation pass,
-// and what a file's names and `use`s leave unresolved
+//! What's wrong in a schema that parses: `comline-core`'s validation pass, and
+//! what its names and `use`s leave unresolved.
 
 use std::collections::{BTreeMap, HashMap};
 
 use crate::analysis::generation;
 use crate::analysis::import_check::{self, UnresolvedImport, UnverifiedImport};
-use crate::analysis::manifest;
 use crate::analysis::names::Names;
 use crate::analysis::project::Project;
 use crate::analysis::stdlib;
+use crate::analysis::wire::{freeze_given_up, package_wire};
+use crate::core_diagnostics::{from_core, lsp_severity, lsp_tags, with_fix, with_notes};
 use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
-use comline_core::diagnostics::{Fix, Severity};
 use comline_core::edition::{self, Edition};
-use comline_core::package::config::ir::frozen::{self as config, FrozenUnit as ConfigUnit};
 use comline_core::package::layout;
 use comline_core::schema::idl::grammar::Document;
 use comline_core::schema::idl::vocabulary;
 use comline_core::schema::ir::compiler::import_resolver::ProjectImports;
-use comline_core::schema::ir::compiler::interpreter::incremental::IncrementalInterpreter;
-use comline_core::schema::ir::compiler::settings::enforcement::{
-    check_package_annotation, check_settings_enforcement,
-};
+use comline_core::schema::ir::compiler::settings::enforcement::check_settings_enforcement;
 use comline_core::schema::ir::compiler::settings::resolution::check_settings_conflicts;
 use comline_core::schema::ir::compiler::settings::severity::resolve_diagnostic_overrides;
-use comline_core::schema::ir::compiler::Compile;
 use comline_core::schema::ir::frozen::types::TypeRef;
 use comline_core::schema::ir::frozen::unit::FrozenUnit;
 use comline_core::schema::ir::frozen::unit_items;
-use comline_core::schema::ir::package_wire::PackageWire;
-use comline_core::schema::ir::unverified::{self, WireEntries};
 use comline_core::schema::ir::validation;
 use comline_core::settings::{SettingsDict, SettingsSpans};
 use lsp_types::{
-    Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, DiagnosticTag, Location,
-    Range, TextEdit, Url,
+    Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, Location, Range, Url,
 };
 
 /// The `code` of an unresolved-import diagnostic (its "did you mean" has a
@@ -86,17 +78,6 @@ fn narrows_to_name(code: &str) -> bool {
     )
 }
 
-/// `comline_core::diagnostics::Severity` -> the matching LSP tier - direct
-/// 1:1, no surprises (the two enums were designed to line up exactly).
-pub(crate) fn lsp_severity(severity: Severity) -> DiagnosticSeverity {
-    match severity {
-        Severity::Error => DiagnosticSeverity::ERROR,
-        Severity::Warning => DiagnosticSeverity::WARNING,
-        Severity::Info => DiagnosticSeverity::INFORMATION,
-        Severity::Hint => DiagnosticSeverity::HINT,
-    }
-}
-
 /// Where the `HINT` half of a two-site diagnostic sends the reader. The
 /// wording used to name the settings entry unconditionally - true of the
 /// only two-site diagnostic there was when it was written, and wrong the
@@ -106,105 +87,6 @@ fn hint_pointer(code_id: &str) -> &'static str {
         DUPLICATE_DECLARATION | DUPLICATE_BLOCK => "see the error at the duplicate",
         "validation::validator-checks-nothing" => "see the warning at its `validate` block",
         _ => "see the error at the settings entry",
-    }
-}
-
-/// The LSP tags a diagnostic's own code implies, if any - `DEPRECATED`
-/// makes VS Code strike through the affected range, the standard editor
-/// presentation for "this still works, but don't use it" (same as
-/// rust-analyzer on a deprecated-item reference). Every other code keeps
-/// `tags: None`.
-fn lsp_tags(code_id: &str) -> Option<Vec<DiagnosticTag>> {
-    match code_id {
-        "validation::deprecated-type-usage" => Some(vec![DiagnosticTag::DEPRECATED]),
-        // A keyword or primitive type an edition deprecates (core#102).
-        id if id.starts_with("deprecation::") => Some(vec![DiagnosticTag::DEPRECATED]),
-        _ => None,
-    }
-}
-
-/// The key under an LSP diagnostic's `data` that a core [`Fix`] travels
-/// in, already turned into LSP edits of the diagnostic's own document.
-/// `handlers::code_actions::fix_actions` offers it back as a quick fix, so
-/// any core diagnostic that carries a fix gets one in the editor without
-/// either side knowing which diagnostic it is.
-pub const FIX_DATA: &str = "fix";
-
-/// `diagnostic` with `fix` carried in its `data` (see [`FIX_DATA`]), the
-/// fix's byte spans in `source` turned into LSP ranges. Whatever `data`
-/// already holds is kept.
-pub fn with_fix(mut diagnostic: Diagnostic, source: &str, fix: Option<&Fix>) -> Diagnostic {
-    let Some(fix) = fix else {
-        return diagnostic;
-    };
-    let edits: Vec<TextEdit> = fix
-        .edits
-        .iter()
-        .map(|((start, end), text)| TextEdit {
-            range: byte_range_to_lsp_range(source, *start, *end),
-            new_text: text.clone(),
-        })
-        .collect();
-    let value = serde_json::json!({ "title": fix.title, "edits": edits });
-    match &mut diagnostic.data {
-        Some(serde_json::Value::Object(map)) => {
-            map.insert(FIX_DATA.to_string(), value);
-        }
-        _ => diagnostic.data = Some(serde_json::json!({ FIX_DATA: value })),
-    }
-    diagnostic
-}
-
-/// A core diagnostic as the editor shows it: its own severity (with any
-/// project override), code, message and help, its span, the tags its code
-/// implies, and its fix.
-pub fn from_core(source: &str, diagnostic: &comline_core::diagnostics::Diagnostic) -> Diagnostic {
-    let range = diagnostic
-        .span
-        .map(|(start, end)| byte_range_to_lsp_range(source, start, end))
-        .unwrap_or_default();
-    let message = match &diagnostic.help {
-        // Some messages of core's already say it.
-        Some(help) if !diagnostic.message.contains(help) => {
-            format!("{} — {help}", diagnostic.message)
-        }
-        _ => diagnostic.message.clone(),
-    };
-    let message = with_notes(message, &diagnostic.notes);
-    let lsp = Diagnostic {
-        tags: lsp_tags(diagnostic.code.id),
-        ..comline_diagnostic(
-            range,
-            lsp_severity(diagnostic.effective_severity()),
-            Some(diagnostic.code.id),
-            message,
-        )
-    };
-    with_fix(lsp, source, diagnostic.fix.as_ref())
-}
-
-/// `message`, then core's `notes` (the chains behind a given-up guarantee,
-/// core#314) one to a line: a note has no place of its own to point at, so it
-/// is not related information, which needs a location, but text appended to
-/// the message, as `comline package build` prints it after the help.
-fn with_notes(message: String, notes: &[String]) -> String {
-    if notes.is_empty() {
-        return message;
-    }
-    format!("{message}\n{}", notes.join("\n"))
-}
-
-/// What `config.idp` says about its edition (core#102): nothing when it
-/// names one this core knows, else the error - no `specification_version`,
-/// or an unknown one - with its fix. Empty while the manifest doesn't
-/// parse; its parse errors say that.
-pub fn edition_config_diagnostics(manifest: &str) -> Vec<Diagnostic> {
-    let Some(congregation) = crate::parser::parse_congregation(manifest) else {
-        return vec![];
-    };
-    match edition::check_config(manifest, &congregation) {
-        Ok(_) => vec![],
-        Err(diagnostic) => vec![from_core(manifest, &diagnostic)],
     }
 }
 
@@ -664,76 +546,6 @@ fn judged_units(units: &[FrozenUnit], imports: &EditorImports) -> Judged {
     }
 }
 
-/// Freezes the package's handshake into `units`, a schema of the package, and
-/// then what each protocol gives up. What each takes from the package comes
-/// back: it is read first, since a frozen handshake looks like its own.
-fn freeze_given_up(
-    units: &mut [FrozenUnit],
-    wire: &PackageWire,
-    wire_entries: &WireEntries,
-    own: &[ConfigUnit],
-) -> Vec<unverified::Inherits> {
-    let inherits = unverified::inherits(units);
-    wire.freeze_handshake(units);
-    unverified::freeze_with(units, wire_entries, config::unverified(own), &inherits);
-    inherits
-}
-
-/// What a build says of the `unverified` of the package's `config.idp`
-/// (`manifest`), its reasons for what its own settings give up. Each at the
-/// entry.
-pub fn package_unverified_diagnostics(names: &Names, manifest: &str) -> Vec<Diagnostic> {
-    use comline_core::schema::ir::compiler::strict;
-    use validation::validator;
-
-    let project = names.project();
-    let (Some(own), None) = (project.config.as_deref(), &project.settings_error) else {
-        return vec![];
-    };
-    let Some(reasons) = config::unverified(own) else {
-        return vec![];
-    };
-    let spans = SettingsSpans::default();
-
-    let mut found = check_package_annotation(
-        unverified::KEY,
-        &project.settings,
-        &spans,
-        "config.idp's `unverified` is held to the same gate as `@unverified`",
-    )
-    .err()
-    .unwrap_or_default();
-    found.extend(validator::check_package_unverified(reasons));
-    if found.is_empty() {
-        // What the protocols give up only because the package's settings do.
-        let wire = package_wire(project, own);
-        let mut covered = vec![];
-        for doc in (0..project.docs.len()).filter(|&d| project.docs[d].dependency.is_none()) {
-            let mut units = names.units(doc);
-            freeze_given_up(&mut units, &wire, &project.wire_entries_for(doc), own);
-            covered.extend(unverified::package_covered_by(&units));
-        }
-        if strict::package_strict(&project.settings) {
-            covered.sort();
-            covered.dedup();
-            found.extend(strict::check_package_keyed(reasons, &covered));
-        }
-        // That no protocol does is a claim about all of them.
-        if project.wire_entries_complete {
-            let unused = validator::check_package_unverified_used(reasons, &covered);
-            let (unused, raised) =
-                resolve_diagnostic_overrides(&[], unused, &project.settings, &spans);
-            found.extend(unused);
-            found.extend(raised);
-        }
-    }
-    let at = manifest::key_span(manifest, "unverified");
-    found
-        .into_iter()
-        .map(|error| from_core(manifest, &error.with_span(at)))
-        .collect()
-}
-
 /// The code of the warning for a protocol whose chains have a part the
 /// editor's view can't see: the counterpart of core's `unverified::unseen`,
 /// which a build refuses. A build sees every file of the package and its
@@ -810,29 +622,6 @@ fn unseen_in_view(
         );
     }
     warnings
-}
-
-/// The package's envelope and handshake for the protocols that don't write
-/// their own (core's [`PackageWire`]): its `config.idp`'s, else its default.
-/// Where the manifest states no handshake, the default is one for the whole
-/// package, and so decided by every protocol its own schemas write.
-///
-/// [`PackageWire`]: comline_core::schema::ir::package_wire::PackageWire
-pub(crate) fn package_wire(project: &Project, own: &[ConfigUnit]) -> PackageWire {
-    if config::stated_handshake(own).is_some() {
-        return PackageWire::of(own, std::iter::empty());
-    }
-    let written: Vec<Vec<FrozenUnit>> = project
-        .docs
-        .iter()
-        .filter(|d| d.dependency.is_none())
-        .flat_map(|d| IncrementalInterpreter::from_declarations(d.document.0.clone()))
-        .filter_map(|unit| match unit {
-            FrozenUnit::Protocol(unit_items::Protocol { parameters, .. }) => Some(parameters),
-            _ => None,
-        })
-        .collect();
-    PackageWire::of(own, written.iter().map(Vec::as_slice))
 }
 
 /// A file whose own name core refuses to compile: one no generated module can
@@ -919,56 +708,11 @@ fn import_diagnostic(
     )
 }
 
-/// The errors of a schema or `config.idp` that doesn't parse
-/// ([`parser::parse`], [`parser::parse_idp`]), as the editor shows them.
-///
-/// [`parser::parse`]: crate::parser::parse
-/// [`parser::parse_idp`]: crate::parser::parse_idp
-pub fn generate_diagnostics(
-    source: &str,
-    errors: &[comline_core::diagnostics::Diagnostic],
-) -> Vec<Diagnostic> {
-    errors
-        .iter()
-        .map(|error| from_core(source, error))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parser;
     use crate::test_support::{diagnostics_in, project_diagnostics};
-    use lsp_types::NumberOrString;
-
-    #[test]
-    fn test_generate_diagnostics_for_errors() {
-        let source = r#"
-struct User {
-    name string
-}
-"#;
-        let result = parser::parse(source).unwrap();
-        assert!(!result.errors.is_empty());
-
-        let diagnostics = generate_diagnostics(source, &result.errors);
-        assert!(!diagnostics.is_empty());
-        assert_eq!(diagnostics[0].severity, Some(DiagnosticSeverity::ERROR));
-    }
-
-    #[test]
-    fn test_no_diagnostics_for_valid_code() {
-        let source = r#"
-struct User {
-    name: string
-}
-"#;
-        let result = parser::parse(source).unwrap();
-        assert!(result.errors.is_empty());
-
-        let diagnostics = generate_diagnostics(source, &result.errors);
-        assert!(diagnostics.is_empty());
-    }
+    use lsp_types::{DiagnosticTag, NumberOrString};
 
     #[test]
     fn validation_flags_an_undefined_type_reference() {
@@ -1074,132 +818,6 @@ struct User {
     fn a_well_formed_schema_has_no_diagnostics() {
         let d = diagnostics_in("struct Item {\n    id: u64\n}\n\nstruct Cart {\n    items: Item[]\n}\n");
         assert!(d.is_empty(), "expected no diagnostics, got {d:?}");
-    }
-
-    // Message-wording cases below, from least to most nested. The actual
-    // leaf-search logic (nested `FailedNode`s, empty-`FailedNode` fallback,
-    // first-in-document-order tie-break) is `comline_core::diagnostics`'s
-    // own responsibility now and has its own test suite there - these just
-    // confirm `generate_diagnostics` wires its wording and range through
-    // correctly, not re-derive that recursion's correctness here too.
-
-    #[test]
-    fn missing_required_token_names_it() {
-        let source = "struct User {\n    name string\n}\n";
-        let result = parser::parse(source).unwrap();
-        let diagnostics = generate_diagnostics(source, &result.errors);
-        assert_eq!(diagnostics[0].message, "missing required token `:`");
-    }
-
-    #[test]
-    fn nested_unexpected_token_names_it() {
-        // `???` isn't a valid type, so this becomes a `FailedNode` wrapping
-        // a single nested `UnexpectedToken("???")`.
-        let source = "struct User {\n    name: ???\n}\n";
-        let result = parser::parse(source).unwrap();
-        let diagnostics = generate_diagnostics(source, &result.errors);
-        assert_eq!(diagnostics[0].message, "unexpected token `???`");
-    }
-
-    #[test]
-    fn nested_unexpected_token_picks_the_first_in_document_order() {
-        // Two sibling problems in one malformed block: a bad field type
-        // (`int` with no leading `:`) followed by stray garbage (`$$$`).
-        // Pins down that first-in-document-order (not "most severe" or
-        // "last") is the intended, and actual, behavior. `int` is also one
-        // of `comline-core`'s known mistakes, so its suggestion rides
-        // along too - a real, not synthetic, case of it firing.
-        let source = "struct User {\n    name int\n    $$$\n}\n";
-        let result = parser::parse(source).unwrap();
-        let diagnostics = generate_diagnostics(source, &result.errors);
-        assert_eq!(
-            diagnostics[0].message,
-            "unexpected token `int` — use sized integer types like `u32`, `s32`, `u64`, etc."
-        );
-    }
-
-    #[test]
-    fn an_unclosed_struct_body_names_the_brace_not_a_generic_message() {
-        // Input that cuts off mid-construct with an unclosed `{` used to
-        // fall all the way back to a bare "unrecognized or incomplete
-        // syntax", spanning the entry's own (often whole-file) range -
-        // `find_unclosed_bracket` now catches this directly and names the
-        // actual problem instead.
-        let source = "struct User {\n    name: string\n";
-        let result = parser::parse(source).unwrap();
-        let diagnostics = generate_diagnostics(source, &result.errors);
-        assert_eq!(
-            diagnostics[0].message,
-            "unclosed `{` — add a matching `}` to close this block"
-        );
-    }
-
-    #[test]
-    fn an_arrow_with_no_type_names_the_missing_return_type() {
-        // `-> ! E;` gives the parser nothing to name - just an empty error
-        // node over the `->`. The editor gets one diagnostic, on the `->`,
-        // saying what is missing instead of "unrecognized or incomplete".
-        let source = "protocol P {\n    function greet(a: u8) -> ! E;\n}\n";
-        let result = parser::parse(source).unwrap();
-        let diagnostics = generate_diagnostics(source, &result.errors);
-        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        assert!(
-            diagnostics[0]
-                .message
-                .starts_with("missing return type after `->`"),
-            "{}",
-            diagnostics[0].message
-        );
-        assert_eq!(diagnostics[0].range.start, lsp_types::Position::new(1, 26));
-        assert_eq!(diagnostics[0].range.end, lsp_types::Position::new(1, 28));
-    }
-
-    #[test]
-    fn an_arrow_ending_a_block_replaces_the_whole_file_error() {
-        // With the `->` right before the `}`, the parser's error spans the
-        // whole file - that one is the same mistake, so it goes too.
-        let source = "protocol P {\n    function greet(a: u8) ->\n}\n";
-        let result = parser::parse(source).unwrap();
-        let diagnostics = generate_diagnostics(source, &result.errors);
-        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        assert!(diagnostics[0]
-            .message
-            .starts_with("missing return type after `->`"));
-    }
-
-    #[test]
-    fn a_known_mistake_surfaces_its_suggestion_in_the_message() {
-        // `int` parses fine as an ordinary (if unknown) `Type::Named`
-        // identifier - it's never actually the text of a real
-        // `UnexpectedToken`, so this constructs one directly, same as
-        // `comline-core`'s own equivalent test. What this confirms is that
-        // `comline_core::diagnostics`'s suggestion for it reaches the
-        // editor, appended to the message - before this convergence the LSP
-        // had no suggestion logic at all.
-        use rust_sitter::errors::{ParseError, ParseErrorReason};
-
-        let error = ParseError {
-            reason: ParseErrorReason::UnexpectedToken("int".to_string()),
-            start: 0,
-            end: 3,
-        };
-        let error = comline_core::diagnostics::from_parse_errors(&[error]);
-        let diagnostics = generate_diagnostics("int", &[error]);
-        assert_eq!(
-            diagnostics[0].message,
-            "unexpected token `int` — use sized integer types like `u32`, `s32`, `u64`, etc."
-        );
-    }
-
-    #[test]
-    fn idp_parse_errors_flow_through_generate_diagnostics() {
-        let source = "congregation test\nspecification_version =\n";
-        let errors = parser::parse_idp(source).unwrap_err();
-
-        let diagnostics = generate_diagnostics(source, &errors);
-        assert!(!diagnostics.is_empty());
-        assert_eq!(diagnostics[0].severity, Some(DiagnosticSeverity::ERROR));
-        assert_eq!(diagnostics[0].source, Some("comline".to_string()));
     }
 
     fn messages(source: &str) -> Vec<String> {
@@ -2264,19 +1882,12 @@ mod reserved_schema_name_tests {
     }
 }
 
-/// Editions (core#102): a manifest's `specification_version`, and the
-/// words a package's edition deprecates or removes.
+/// Editions (core#102): the words a package's edition deprecates or removes.
 #[cfg(test)]
 mod edition_tests {
     use super::*;
-    use crate::test_support::project_diagnostics;
-    use lsp_types::NumberOrString;
-
-    fn covered<'s>(source: &'s str, d: &Diagnostic) -> &'s str {
-        let start = crate::util::position_to_offset(source, d.range.start).unwrap();
-        let end = crate::util::position_to_offset(source, d.range.end).unwrap();
-        &source[start..end]
-    }
+    use crate::test_support::{covered, fix_of, project_diagnostics};
+    use lsp_types::{DiagnosticTag, NumberOrString};
 
     // Editions (core#102). Edition 1 deprecates nothing yet, so the schema
     // half runs on a table of its own, as core's tests do: `u8` renamed to
@@ -2303,51 +1914,6 @@ mod edition_tests {
             note: "write `T?`",
         },
     ];
-
-    fn fix_of(d: &Diagnostic) -> &serde_json::Value {
-        &d.data.as_ref().expect("data")[FIX_DATA]
-    }
-
-    #[test]
-    fn a_manifest_without_an_edition_is_an_error_with_a_fix() {
-        let source = "congregation app\nid = \"x\"\n";
-        let found = edition_config_diagnostics(source);
-        assert_eq!(found.len(), 1, "{found:#?}");
-        let d = &found[0];
-        assert_eq!(
-            d.code,
-            Some(NumberOrString::String("edition::missing".into()))
-        );
-        assert_eq!(d.severity, Some(DiagnosticSeverity::ERROR));
-        assert_eq!(covered(source, d), "congregation app");
-        assert_eq!(fix_of(d)["title"], "Add `specification_version = 1`");
-        assert_eq!(
-            fix_of(d)["edits"][0]["newText"],
-            "\nspecification_version = 1"
-        );
-        assert_eq!(fix_of(d)["edits"][0]["range"]["start"]["character"], 16);
-    }
-
-    #[test]
-    fn an_unknown_edition_is_an_error_at_the_number() {
-        let source = "congregation app\nspecification_version = 7\n";
-        let found = edition_config_diagnostics(source);
-        assert_eq!(found.len(), 1);
-        assert_eq!(
-            found[0].code,
-            Some(NumberOrString::String("edition::unknown".into()))
-        );
-        assert_eq!(covered(source, &found[0]), "7");
-        assert_eq!(fix_of(&found[0])["edits"][0]["newText"], "1");
-    }
-
-    #[test]
-    fn a_known_or_unparsed_edition_says_nothing() {
-        assert!(
-            edition_config_diagnostics("congregation app\nspecification_version = 1\n").is_empty()
-        );
-        assert!(edition_config_diagnostics("congregation app\nsettings = {").is_empty());
-    }
 
     #[test]
     fn a_deprecated_word_is_a_struck_through_warning_with_its_fix() {
@@ -2427,19 +1993,6 @@ mod edition_tests {
             Edition::LATEST
         );
     }
-
-    #[test]
-    fn a_fix_keeps_what_data_already_holds() {
-        let fix = Fix::replace("Do it", (0, 1), "x");
-        let d = Diagnostic {
-            data: Some(serde_json::json!({ "dependency": "dep" })),
-            ..Default::default()
-        };
-        let d = with_fix(d, "ab", Some(&fix));
-        let data = d.data.unwrap();
-        assert_eq!(data["dependency"], "dep");
-        assert_eq!(data[FIX_DATA]["title"], "Do it");
-    }
 }
 
 /// The chains behind a given-up guarantee (core#314): core's notes in the
@@ -2447,37 +2000,11 @@ mod edition_tests {
 #[cfg(test)]
 mod chain_tests {
     use super::*;
-    use comline_core::diagnostics::DiagnosticCode;
+    use comline_core::diagnostics::Severity;
     use comline_core::schema::ir::frozen::unit::Guarantee;
     use comline_core::schema::ir::unverified::chain::{
         Chain, ChainCause, Chains, Hop, PackageLink, PackageRef,
     };
-
-    #[test]
-    fn a_core_diagnostics_notes_follow_its_message() {
-        let diagnostic = comline_core::diagnostics::Diagnostic::new(
-            DiagnosticCode::error("bounds::unbounded"),
-            "a value without a maximum",
-        )
-        .with_help("write `char[max N]`")
-        .with_notes(vec![
-            "`Orders` gives up `bounded_size` through 1 chain:".to_string(),
-            "    app::api::Order.blob    `app`: NOT acknowledged".to_string(),
-        ]);
-        let lsp = from_core("", &diagnostic);
-        assert_eq!(
-            lsp.message,
-            "a value without a maximum — write `char[max N]`\n\
-             `Orders` gives up `bounded_size` through 1 chain:\n    \
-             app::api::Order.blob    `app`: NOT acknowledged"
-        );
-        // With none, the message is what it was.
-        let plain = comline_core::diagnostics::Diagnostic::new(
-            DiagnosticCode::error("bounds::unbounded"),
-            "a value without a maximum",
-        );
-        assert_eq!(from_core("", &plain).message, "a value without a maximum");
-    }
 
     fn unseen_chain() -> Chain {
         Chain {
@@ -2592,22 +2119,7 @@ mod unverified_judgement_tests {
     use super::*;
     use crate::analysis::source::SourceFile;
     use crate::test_support::project_diagnostics;
-    use lsp_types::NumberOrString;
-
-    /// Allows `@unverified`, as a package that uses it has to.
-    const ALLOWS: &str = "settings = { annotations = { unverified = { allowed = true } } }\n";
-    /// And holds it to strict mode.
-    const STRICT: &str =
-        "settings = { annotations = { unverified = { allowed = true strict = true } } }\n";
-    /// What gives up both agreements for every protocol that states none.
-    const NO_HANDSHAKE: &str = "wire = { handshake = \"none\" }\n";
-
-    fn code_of(diagnostic: &Diagnostic) -> &str {
-        match &diagnostic.code {
-            Some(NumberOrString::String(code)) => code,
-            other => panic!("no code: {other:?}"),
-        }
-    }
+    use crate::test_support::unverified::{code_of, files, ALLOWS, NO_HANDSHAKE, STRICT};
 
     /// Every message the package's `src/chat.ids` gets, with its code.
     fn found(files: &[SourceFile], chat: &Url) -> Vec<(String, String)> {
@@ -2617,36 +2129,6 @@ mod unverified_judgement_tests {
             .into_iter()
             .map(|d| (code_of(&d).to_string(), d.message))
             .collect()
-    }
-
-    /// A package in memory: its manifest (after the header) and its schemas,
-    /// `chat` among them. What starts with `shared/` is the dependency's of
-    /// that name.
-    fn files(manifest: &str, schemas: &[(&str, &str)]) -> Vec<SourceFile> {
-        let uri = |path: String| Url::parse(&format!("file:///{path}")).unwrap();
-        let header = "specification_version = 1";
-        let mut files = vec![SourceFile::local(
-            uri("pkg/config.idp".to_string()),
-            format!("congregation pkg\n{header}\n{manifest}"),
-        )];
-        for (name, text) in schemas {
-            files.push(match name.strip_prefix("shared/") {
-                Some("config") => SourceFile::of_dependency(
-                    uri("shared/config.idp".to_string()),
-                    format!("congregation shared\n{header}\n{text}"),
-                    "shared",
-                    vec!["shared".to_string()],
-                ),
-                Some(name) => SourceFile::of_dependency(
-                    uri(format!("shared/src/{name}.ids")),
-                    text.to_string(),
-                    "shared",
-                    vec!["shared".to_string(), name.to_string()],
-                ),
-                None => SourceFile::local(uri(format!("pkg/src/{name}.ids")), text.to_string()),
-            });
-        }
-        files
     }
 
     fn chat_uri() -> Url {
@@ -2835,62 +2317,6 @@ mod unverified_judgement_tests {
                 .collect();
             assert_eq!(errors, Vec::from_iter(refused), "{manifest}{chat}");
         }
-    }
-
-    /// The package's own `unverified`, in `config.idp`: what is wrong with it is
-    /// said at its entry, not at the first place that word is written.
-    #[test]
-    fn the_packages_own_unverified_is_judged_at_its_entry() {
-        let of = |manifest: &str, schemas: &[(&str, &str)]| {
-            let files = files(&format!("// unverified\n{manifest}"), schemas);
-            let text = files[0].text.to_string();
-            let project = Project::new(&files);
-            let found = package_unverified_diagnostics(&Names::of(&project), &text);
-            for diagnostic in &found {
-                let at = text.lines().nth(diagnostic.range.start.line as usize);
-                assert!(
-                    at.is_some_and(|line| line.starts_with("unverified = ")),
-                    "{found:?}"
-                );
-            }
-            Vec::from_iter(found.iter().map(|d| code_of(d).to_string()))
-        };
-        let chat = ("chat", "protocol Chat {\n    function ping(n: u32);\n}\n");
-        for (settings, wire, reasons, code) in [
-            (ALLOWS, NO_HANDSHAKE, "\"x\"", None),
-            (
-                STRICT,
-                NO_HANDSHAKE,
-                "{ schema_agreement = \"x\" wire_agreement = \"x\" }",
-                None,
-            ),
-            (
-                STRICT,
-                NO_HANDSHAKE,
-                "\"x\"",
-                Some("unverified::strict-keyed"),
-            ),
-            ("", NO_HANDSHAKE, "\"x\"", Some("settings::forbidden")),
-            (
-                ALLOWS,
-                NO_HANDSHAKE,
-                "{ bounded_size = \"x\" }",
-                Some("unverified::wrong-scope"),
-            ),
-            (
-                ALLOWS,
-                "",
-                "{ wire_agreement = \"x\" }",
-                Some("unverified::not-given-up"),
-            ),
-        ] {
-            let manifest = format!("{settings}{wire}unverified = {reasons}\n");
-            assert_eq!(of(&manifest, &[chat]), Vec::from_iter(code), "{manifest}");
-        }
-        // A file that doesn't parse may hold the protocol that does.
-        let manifest = format!("{ALLOWS}unverified = {{ wire_agreement = \"x\" }}\n");
-        let found = of(&manifest, &[chat, ("other", "protocol {")]);
-        assert!(found.is_empty(), "{found:?}");
     }
 
     /// Core's advice on a marker: one that could sit narrower, and one that
@@ -3091,10 +2517,11 @@ mod unverified_judgement_tests {
 mod bare_own_path_tests {
     use super::*;
     use crate::analysis::source::SourceFile;
-    use crate::test_support::project_diagnostics;
+    use crate::core_diagnostics::FIX_DATA;
+    use crate::test_support::{fix_of, project_diagnostics};
     use crate::util::position_to_offset;
     use comline_core::schema::ir::compiler::import_resolver::BARE_OWN_SCHEMA_PATH;
-    use lsp_types::NumberOrString;
+    use lsp_types::{NumberOrString, TextEdit};
 
     const MANIFEST: &str = "congregation pkg\nspecification_version = 1\n\n\
         dependencies = {\n    shared = {\n        path = \"../shared\"\n    }\n}\n";
@@ -3171,10 +2598,6 @@ mod bare_own_path_tests {
             "the `use` declaration"
         );
         assert_eq!(fix_of(d)["title"], "Write `package::types::Message`");
-    }
-
-    fn fix_of(d: &Diagnostic) -> &serde_json::Value {
-        &d.data.as_ref().expect("data")[FIX_DATA]
     }
 
     /// Every form of a `use`: the error, and the fix makes it go away.
@@ -3311,8 +2734,9 @@ mod bare_own_path_tests {
 mod reference_tests {
     use super::*;
     use crate::analysis::source::SourceFile;
+    use crate::core_diagnostics::FIX_DATA;
     use crate::test_support::project_diagnostics;
-    use lsp_types::NumberOrString;
+    use lsp_types::{NumberOrString, TextEdit};
 
     const MANIFEST: &str = "congregation pkg\nspecification_version = 1\n\n\
         dependencies = {\n    shared = {\n        path = \"../shared\"\n    }\n}\n";

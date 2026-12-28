@@ -80,6 +80,18 @@ fn marked_text(marked: MarkedString) -> String {
     }
 }
 
+/// The text a diagnostic's range covers.
+pub fn covered<'s>(source: &'s str, d: &Diagnostic) -> &'s str {
+    let start = position_to_offset(source, d.range.start).unwrap();
+    let end = position_to_offset(source, d.range.end).unwrap();
+    &source[start..end]
+}
+
+/// The fix a diagnostic carries from core.
+pub fn fix_of(d: &Diagnostic) -> &serde_json::Value {
+    &d.data.as_ref().expect("data")[crate::core_diagnostics::FIX_DATA]
+}
+
 /// `text` without its `|`, and where that was.
 pub fn at_cursor(text: &str) -> (String, Position) {
     let offset = text.find('|').unwrap();
@@ -139,5 +151,103 @@ pub mod connections {
             file("src/ops.ids", OPS),
             file("src/health.ids", HEALTH),
         ]
+    }
+}
+
+/// Core's fixes, as the quick fixes the diagnostics carrying them get.
+pub mod core_fixes {
+    use lsp_types::{
+        CodeAction, CodeActionContext, CodeActionOrCommand, CodeActionParams, Diagnostic, Position,
+        Range, TextDocumentIdentifier, Url,
+    };
+
+    use crate::core_diagnostics::fix_actions;
+    use crate::util::position_to_offset;
+
+    pub fn fixes(uri: &Url, diagnostics: Vec<Diagnostic>) -> Vec<CodeAction> {
+        let params = CodeActionParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: Range::new(Position::new(0, 0), Position::new(u32::MAX, 0)),
+            context: CodeActionContext {
+                diagnostics,
+                only: None,
+                trigger_kind: None,
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        fix_actions(uri, &params)
+            .into_iter()
+            .map(|a| match a {
+                CodeActionOrCommand::CodeAction(a) => a,
+                other => panic!("expected a code action, got {other:?}"),
+            })
+            .collect()
+    }
+
+    /// `source` with `action`'s edits made, last first.
+    pub fn apply(source: &str, uri: &Url, action: &CodeAction) -> String {
+        let changes = action.edit.as_ref().unwrap().changes.as_ref().unwrap();
+        let mut edits = changes[uri].clone();
+        edits.sort_by_key(|e| std::cmp::Reverse((e.range.start.line, e.range.start.character)));
+        let mut out = source.to_string();
+        for edit in edits {
+            let start = position_to_offset(&out, edit.range.start).unwrap();
+            let end = position_to_offset(&out, edit.range.end).unwrap();
+            out.replace_range(start..end, &edit.new_text);
+        }
+        out
+    }
+}
+
+/// Packages that say what their protocols don't guarantee.
+pub mod unverified {
+    use lsp_types::{Diagnostic, NumberOrString, Url};
+
+    use crate::analysis::source::SourceFile;
+
+    /// Allows `@unverified`, as a package that uses it has to.
+    pub const ALLOWS: &str = "settings = { annotations = { unverified = { allowed = true } } }\n";
+    /// And holds it to strict mode.
+    pub const STRICT: &str =
+        "settings = { annotations = { unverified = { allowed = true strict = true } } }\n";
+    /// What gives up both agreements for every protocol that states none.
+    pub const NO_HANDSHAKE: &str = "wire = { handshake = \"none\" }\n";
+
+    pub fn code_of(diagnostic: &Diagnostic) -> &str {
+        match &diagnostic.code {
+            Some(NumberOrString::String(code)) => code,
+            other => panic!("no code: {other:?}"),
+        }
+    }
+
+    /// A package in memory: its manifest (after the header) and its schemas,
+    /// `chat` among them. What starts with `shared/` is the dependency's of
+    /// that name.
+    pub fn files(manifest: &str, schemas: &[(&str, &str)]) -> Vec<SourceFile> {
+        let uri = |path: String| Url::parse(&format!("file:///{path}")).unwrap();
+        let header = "specification_version = 1";
+        let mut files = vec![SourceFile::local(
+            uri("pkg/config.idp".to_string()),
+            format!("congregation pkg\n{header}\n{manifest}"),
+        )];
+        for (name, text) in schemas {
+            files.push(match name.strip_prefix("shared/") {
+                Some("config") => SourceFile::of_dependency(
+                    uri("shared/config.idp".to_string()),
+                    format!("congregation shared\n{header}\n{text}"),
+                    "shared",
+                    vec!["shared".to_string()],
+                ),
+                Some(name) => SourceFile::of_dependency(
+                    uri(format!("shared/src/{name}.ids")),
+                    text.to_string(),
+                    "shared",
+                    vec!["shared".to_string(), name.to_string()],
+                ),
+                None => SourceFile::local(uri(format!("pkg/src/{name}.ids")), text.to_string()),
+            });
+        }
+        files
     }
 }

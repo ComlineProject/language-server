@@ -36,7 +36,7 @@ use comline_core::settings::{SettingsDict, SettingsSpans};
 use lsp_types::{Diagnostic, DiagnosticSeverity, SymbolKind};
 
 use crate::analysis::components::{self, Missing};
-use crate::analysis::diagnostics::lsp_severity;
+use crate::core_diagnostics::lsp_severity;
 use crate::analysis::project::Project;
 use crate::analysis::manifest::DeclaredLanguage;
 use crate::analysis::symbols::Namespace;

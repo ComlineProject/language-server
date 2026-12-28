@@ -9,6 +9,7 @@ use crate::analysis::names::Names;
 use crate::analysis::project::Project;
 use crate::analysis::source::{self, SourceFile};
 use crate::analysis::{diagnostics, stdlib};
+use crate::core_diagnostics;
 use crate::dependencies;
 use crate::document::{Document, DocumentStore};
 use crate::file_kind::FileKind;
@@ -889,7 +890,7 @@ impl Backend {
                     Some(index) => diagnostics::project_diagnostics_with(&project, &names, index),
                     None => parser::parse(&document.text)
                         .map(|parsed| {
-                            diagnostics::generate_diagnostics(&document.text, &parsed.errors)
+                            core_diagnostics::generate_diagnostics(&document.text, &parsed.errors)
                         })
                         .unwrap_or_default(),
                 }

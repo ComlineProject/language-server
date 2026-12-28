@@ -29,11 +29,12 @@ use comline_core::schema::ir::frozen::unit_items;
 use comline_core::schema::ir::package_wire::PackageWire;
 use lsp_types::Diagnostic;
 
-use crate::analysis::diagnostics::{from_core, package_wire};
 use crate::analysis::manifest::key_span;
 use crate::analysis::project::Project;
 use crate::analysis::source::{is_manifest, own_manifest, ProjectSource};
 use crate::analysis::symbols::Namespace;
+use crate::analysis::wire::package_wire;
+use crate::core_diagnostics::from_core;
 use crate::parser;
 use crate::util::{code_only, is_declaration_keyword};
 
