@@ -598,3 +598,30 @@ fn a_formatter_config_is_read_by_the_formatter() {
         assert_eq!(answer, Value::Null, "{method}");
     }
 }
+
+#[test]
+fn a_file_of_no_known_kind_gets_nothing() {
+    let schema = "struct A {\n    x: bool\n}\n";
+    let mut client = Client::open(
+        "unknown-file",
+        &[
+            ("app/config.idp", &app("")),
+            ("app/src/notes.txt", "struct A {\n    x: Missing\n"),
+            ("app/src/api.ids", schema),
+        ],
+    );
+    client.expect_diagnostics("app/src/api.ids", &[]);
+
+    // Not even what a schema would show for the same text.
+    for method in ["hover", "completion", "definition"] {
+        let answer = client.ask_at(&format!("textDocument/{method}"), "app/src/notes.txt", 0, 8);
+        assert_eq!(answer, Value::Null, "{method}");
+    }
+    let uri = client.uri("app/src/notes.txt");
+    for method in ["documentSymbol", "semanticTokens/full"] {
+        let params = json!({"textDocument": {"uri": uri}});
+        let answer = client.ask(&format!("textDocument/{method}"), params);
+        assert_eq!(answer, Value::Null, "{method}");
+    }
+    assert_eq!(client.diagnostics.get(&uri), None);
+}
