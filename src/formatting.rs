@@ -1,4 +1,4 @@
-// Formatting handler - formats Comline code with `comline-formatter`
+//! Formats a schema or a `config.idp` with `comline-formatter`.
 
 use comline_formatter::{Language, Settings};
 use lsp_types::{Position, Range, TextEdit};

@@ -1,6 +1,5 @@
 pub mod components;
 pub mod connections;
-pub mod diagnostics;
 pub mod generation;
 pub mod import_check;
 pub mod imports;

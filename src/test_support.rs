@@ -17,7 +17,7 @@ pub fn test_uri() -> Url {
 
 /// The hover at `line`:`character` of `source`, a file on its own.
 pub fn hover_at(source: &str, line: u32, character: u32) -> Option<Hover> {
-    crate::handlers::hovers::ids::get_hover_info_with_project::<(Url, String)>(
+    crate::files::schema::hover::get_hover_info_with_project::<(Url, String)>(
         source,
         &test_uri(),
         Position::new(line, character),
@@ -27,7 +27,7 @@ pub fn hover_at(source: &str, line: u32, character: u32) -> Option<Hover> {
 
 /// The completions at `line`:`character` of `source`, a file on its own.
 pub fn completions_at(source: &str, line: u32, character: u32) -> Vec<CompletionItem> {
-    crate::handlers::completion::get_completions_with_project::<(Url, String)>(
+    crate::files::schema::completion::get_completions_with_project::<(Url, String)>(
         source,
         &test_uri(),
         Position::new(line, character),
@@ -49,7 +49,7 @@ pub fn project_diagnostics(
     doc: usize,
 ) -> Vec<Diagnostic> {
     let names = crate::analysis::names::Names::of(project);
-    crate::analysis::diagnostics::project_diagnostics_with(project, &names, doc)
+    crate::files::schema::diagnostics::project_diagnostics_with(project, &names, doc)
 }
 
 /// Each block of a hover's text, in order; it must be an array of them.

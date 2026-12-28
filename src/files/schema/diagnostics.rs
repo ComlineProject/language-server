@@ -42,7 +42,7 @@ pub const RESERVED_SCHEMA_NAME: &str = "schema::reserved-name";
 
 /// The `code` of a name declared twice in one schema - a struct and an
 /// error, two errors, two validators. Both the quick fixes in
-/// `handlers::code_actions` and the span narrowing below answer to it.
+/// `code_actions` and the span narrowing below answer to it.
 pub const DUPLICATE_DECLARATION: &str = "validation::duplicate-declaration";
 
 /// The `code` of a `settings` block declared twice in one schema. Treated

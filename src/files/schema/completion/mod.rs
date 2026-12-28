@@ -191,7 +191,7 @@ fn completions_at<S: ProjectSource>(
             // The package's sets, as its protocols write them, less what
             // this very annotation says (it is being typed).
             let sets = crate::analysis::connections::sets_of(Some((source, Some(offset))), other_files);
-            completions.extend(crate::handlers::connections::set_names(&sets, &written));
+            completions.extend(crate::files::schema::connections::set_names(&sets, &written));
         }
         CompletionContext::ValidatorArgument { validator, written } => {
             completions.extend(validators::arguments(

@@ -16,7 +16,7 @@ required-features = ["server"]
 [features]
 default = ["server"]
 # The `tower-lsp` stdio server (the `comline-lsp` binary). With it off, only the
-# analysis library builds — `parser` + `analysis` + `handlers`, over `lsp-types`
+# analysis library builds — `parser` + `analysis` + `files`, over `lsp-types`
 # and `comline-core` — and that compiles for `wasm32-unknown-unknown`. The
 # Comline playground links the crate that way. The server also resolves a
 # dependency's own dependencies (core's `deps`), only ever from disk.

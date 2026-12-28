@@ -375,7 +375,7 @@ mod tests {
     use super::*;
     use lsp_types::Documentation;
     use crate::analysis::source::SourceFile;
-    use crate::handlers::completion::get_completions_with_project;
+    use crate::files::schema::completion::get_completions_with_project;
     use crate::util::offset_to_position;
 
     fn path(
