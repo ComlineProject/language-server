@@ -8,7 +8,6 @@ pub mod rename;
 pub mod semantic_tokens;
 pub mod symbols;
 pub mod annotation_hover;
-pub mod comline_toml;
 pub mod hovers;
 pub mod protocol_summary;
 

@@ -9,11 +9,11 @@ use crate::analysis::names::Names;
 use crate::analysis::package_config::{self, DependencyCheck};
 use crate::analysis::project::Project;
 use crate::analysis::source::{self, SourceFile};
-use crate::analysis::{comline_toml, diagnostics, stdlib};
+use crate::analysis::{diagnostics, stdlib};
 use crate::dependencies;
 use crate::document::{Document, DocumentStore};
 use crate::file_kind::FileKind;
-use crate::files::format_config;
+use crate::files::{comline_toml, format_config};
 use crate::handlers;
 use crate::parser;
 use crate::workspace::{self, WorkspaceIndex};
@@ -563,7 +563,7 @@ impl LanguageServer for Backend {
             }
             FileKind::ComlineToml => {
                 let context = self.comline_toml_context(&uri);
-                handlers::comline_toml::hover(&document.text, position, &context)
+                comline_toml::hover(&document.text, position, &context)
             }
             FileKind::FormatConfig => format_config::hover(&document.text, position),
         })
@@ -595,7 +595,7 @@ impl LanguageServer for Backend {
             ),
             FileKind::ComlineToml => {
                 let context = self.comline_toml_context(&uri);
-                handlers::comline_toml::completion(&document.text, position, &context)
+                comline_toml::completion(&document.text, position, &context)
             }
             FileKind::FormatConfig => format_config::completion(&document.text, position),
         };
@@ -787,7 +787,7 @@ impl LanguageServer for Backend {
                     .generated_package(&uri)
                     .and_then(|dir| manifest_in(&dir));
                 let manifest_text = manifest.as_ref().and_then(|m| self.text_of(m));
-                handlers::comline_toml::code_actions(
+                comline_toml::code_actions(
                     &document.text,
                     &uri,
                     &params,
