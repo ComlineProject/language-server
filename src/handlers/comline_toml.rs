@@ -451,7 +451,7 @@ mod tests {
     use lsp_types::Documentation;
     use crate::analysis::comline_toml::{diagnostics, KnownWireEntry};
     use crate::analysis::components::tests::TestStore;
-    use crate::analysis::source::DeclaredLanguage;
+    use crate::analysis::manifest::DeclaredLanguage;
     use comline_core::wire::{WireKind, WireMapping as Suggested};
     use lsp_types::{
         CodeActionContext, PartialResultParams, Range, TextDocumentIdentifier,

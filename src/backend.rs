@@ -5,9 +5,10 @@ use std::sync::{Arc, RwLock};
 
 //
 use crate::analysis::imports::namespace_of;
+use crate::analysis::manifest::{self, DeclaredLanguage};
 use crate::analysis::names::Names;
 use crate::analysis::project::Project;
-use crate::analysis::source::{self, DeclaredLanguage, SourceFile};
+use crate::analysis::source::{self, SourceFile};
 use crate::analysis::{comline_toml, connections, diagnostics, format_config, generation, stdlib};
 use crate::dependencies;
 use crate::document::{Document, DocumentStore};
@@ -954,12 +955,12 @@ impl Backend {
         // check covers their block in more detail, and anchors its range at
         // the entry rather than at the top of the file.
         let path = document.uri.to_file_path().ok();
-        if let Some(message) = source::manifest_error(text, path.as_deref()) {
+        if let Some(message) = manifest::manifest_error(text, path.as_deref()) {
             // An unknown edition is the build's error too; the one above says
             // it with a span and a fix.
             let about_edition = edition_said && message.contains("specification_version");
             if !about_edition && !found.iter().any(|d| d.message == message) {
-                let at = source::manifest_error_span(text, &message);
+                let at = manifest::manifest_error_span(text, &message);
                 found.push(dependencies::diagnostic(
                     text,
                     at,
@@ -976,7 +977,7 @@ impl Backend {
         if let Some(message) = &project.settings_error {
             found.push(dependencies::diagnostic(
                 text,
-                source::key_span(text, "settings"),
+                manifest::key_span(text, "settings"),
                 DiagnosticSeverity::ERROR,
                 message.clone(),
             ));
