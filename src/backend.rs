@@ -5,11 +5,11 @@ use std::sync::{Arc, RwLock};
 
 //
 use crate::analysis::imports::namespace_of;
-use crate::analysis::manifest::{self, DeclaredLanguage};
 use crate::analysis::names::Names;
+use crate::analysis::package_config::{self, DependencyCheck};
 use crate::analysis::project::Project;
 use crate::analysis::source::{self, SourceFile};
-use crate::analysis::{comline_toml, connections, diagnostics, format_config, generation, stdlib};
+use crate::analysis::{comline_toml, diagnostics, format_config, stdlib};
 use crate::dependencies;
 use crate::document::{Document, DocumentStore};
 use crate::file_kind::FileKind;
@@ -31,16 +31,9 @@ pub struct Backend {
     workspace: Arc<WorkspaceIndex>,
     /// The workspace folders, as filesystem paths.
     roots: RwLock<Vec<PathBuf>>,
-    /// Each open `config.idp`'s last [`Backend::dependency_check`].
-    dependency_checks: DashMap<Url, Arc<DependencyCheck>>,
-}
-
-/// What checking a `config.idp` takes from its dependencies, on disk.
-struct DependencyCheck {
-    /// The text it's for.
-    manifest: String,
-    diagnostics: Vec<Diagnostic>,
-    languages: Vec<(String, DeclaredLanguage)>,
+    /// Each open `config.idp`'s last [`Backend::dependency_check`], and the text
+    /// it's for.
+    dependency_checks: DashMap<Url, (String, Arc<DependencyCheck>)>,
 }
 
 impl Backend {
@@ -892,7 +885,13 @@ impl Backend {
             .iter()
             .map(|document| {
                 if source::is_manifest(&document.uri) {
-                    return self.manifest_diagnostics(document, &names);
+                    let path = document.uri.to_file_path().ok();
+                    return package_config::diagnostics(
+                        &document.text,
+                        path.as_deref(),
+                        &names,
+                        || self.dependency_check(document),
+                    );
                 }
                 // In the project exactly when it parsed cleanly.
                 match project.index_of(&document.uri) {
@@ -929,101 +928,26 @@ impl Backend {
             .await;
     }
 
-    /// Everything wrong with the `config.idp` in `document`, the manifest of
-    /// `names`' package.
-    fn manifest_diagnostics(&self, document: &Document, names: &Names) -> Vec<Diagnostic> {
-        let project = names.project();
-        let text = &document.text;
-        if let Err(errors) = parser::parse_idp(text) {
-            return diagnostics::generate_diagnostics(text, &errors);
-        }
-
-        let dependencies = self.dependency_check(document);
-        let mut found = dependencies.diagnostics.clone();
-
-        // The edition first (core#102): a missing or unknown
-        // `specification_version`, at its span and with its fix.
-        let edition = diagnostics::edition_config_diagnostics(text);
-        let edition_said = !edition.is_empty();
-        found.extend(edition);
-
-        // Anything else a build would reject: a non-numeric
-        // `specification_version`, a non-dictionary `code_generation`, an
-        // unrecognised top-level key, a malformed settings value.
-        //
-        // Skipped when something above already said it: the dependencies'
-        // check covers their block in more detail, and anchors its range at
-        // the entry rather than at the top of the file.
-        let path = document.uri.to_file_path().ok();
-        if let Some(message) = manifest::manifest_error(text, path.as_deref()) {
-            // An unknown edition is the build's error too; the one above says
-            // it with a span and a fix.
-            let about_edition = edition_said && message.contains("specification_version");
-            if !about_edition && !found.iter().any(|d| d.message == message) {
-                let at = manifest::manifest_error_span(text, &message);
-                found.push(dependencies::diagnostic(
-                    text,
-                    at,
-                    DiagnosticSeverity::ERROR,
-                    message,
-                ));
-            }
-        }
-
-        // A cross-package `settings = dep::settings::Name` that didn't resolve
-        // (undeclared dependency, missing block, ambiguous block, malformed
-        // shape) - `project_diagnostics_with` never says this itself, since it
-        // only runs per `.ids` document, not on the manifest.
-        if let Some(message) = &project.settings_error {
-            found.push(dependencies::diagnostic(
-                text,
-                manifest::key_span(text, "settings"),
-                DiagnosticSeverity::ERROR,
-                message.clone(),
-            ));
-        }
-
-        found.extend(diagnostics::package_unverified_diagnostics(names, text));
-
-        // An entry of `connections` for a set no protocol is in.
-        found.extend(connections::manifest_diagnostics(project, text));
-
-        // The declared languages themselves, as `comline package build` proves them: a
-        // generator for each version, none below a dependency's, and past the
-        // verified range a warning.
-        found.extend(generation::declaration_diagnostics(
-            text,
-            &project.languages,
-            &project.settings,
-            &dependencies.languages,
-        ));
-        found
-    }
-
     /// What the `config.idp` in `document` takes from its dependencies. Each
     /// of them is compiled for it, so it's kept until the manifest or a file on
     /// disk changes, not done again for every change to a schema.
     fn dependency_check(&self, document: &Document) -> Arc<DependencyCheck> {
-        if let Some(check) = self.dependency_checks.get(&document.uri) {
-            if check.manifest == document.text {
-                return Arc::clone(&check);
+        if let Some(last) = self.dependency_checks.get(&document.uri) {
+            let (text, check) = &*last;
+            if *text == document.text {
+                return Arc::clone(check);
             }
         }
-        let manifest = document.text.clone();
+        let text = document.text.clone();
         let check = Arc::new(match file_dir(&document.uri) {
             Some(dir) => DependencyCheck {
-                diagnostics: dependencies::manifest_diagnostics(&dir, &manifest),
-                languages: dependencies::dependency_languages(&dir, &manifest),
-                manifest,
+                diagnostics: dependencies::manifest_diagnostics(&dir, &text),
+                languages: dependencies::dependency_languages(&dir, &text),
             },
-            None => DependencyCheck {
-                diagnostics: vec![],
-                languages: vec![],
-                manifest,
-            },
+            None => DependencyCheck::default(),
         });
         self.dependency_checks
-            .insert(document.uri.clone(), Arc::clone(&check));
+            .insert(document.uri.clone(), (text, Arc::clone(&check)));
         check
     }
 }
