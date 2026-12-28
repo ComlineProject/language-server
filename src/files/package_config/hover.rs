@@ -11,11 +11,11 @@ use comline_core::settings::catalog;
 use lsp_types::{Hover, MarkedString, Position};
 use rust_sitter::Spanned;
 
-use crate::analysis::connections::{self, declared_table, set_hover, Set};
-use crate::analysis::project::Project;
-use crate::analysis::source::ProjectSource;
 use crate::markup::{self, code, recognized_keys};
 use crate::parser;
+use crate::project::connections::{self, declared_table, set_hover, Set};
+use crate::project::source::ProjectSource;
+use crate::project::Project;
 use crate::util::{in_comment_or_string, position_to_offset};
 
 /// Hover in `text`, a `config.idp`. `files` is the package's, as the editor sees
@@ -70,7 +70,7 @@ fn language_hover(assignments: &[Spanned<Assignment>], offset: usize) -> Option<
     let entry = containing(languages, offset, None)?;
     let key = entry.key.text();
     let (language, version) = key.split_once('#')?;
-    let summary = crate::analysis::generation::summary(language, version)?;
+    let summary = crate::project::generation::summary(language, version)?;
     Some(markup::hover(vec![MarkedString::from_markdown(summary)]))
 }
 

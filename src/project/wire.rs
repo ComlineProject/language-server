@@ -9,7 +9,7 @@ use comline_core::schema::ir::frozen::unit_items;
 use comline_core::schema::ir::package_wire::PackageWire;
 use comline_core::schema::ir::unverified::{self, WireEntries};
 
-use crate::analysis::project::Project;
+use crate::project::Project;
 
 /// The package's envelope and handshake for the protocols that don't write
 /// their own (core's [`PackageWire`]): its `config.idp`'s, else its default.

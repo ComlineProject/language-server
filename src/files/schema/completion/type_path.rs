@@ -3,7 +3,7 @@
 //! `use package::billing::api as b`, `std::`.
 //!
 //! A qualified type starts with a name in scope or a root: `package`, `parent`,
-//! `self`, `std` or a dependency's name (see [`crate::analysis::names`]). What
+//! `self`, `std` or a dependency's name (see [`crate::project::names`]). What
 //! follows the `::` is what is under that namespace: its modules, and the types
 //! its schema declares (a path in a type position ends at a type, not at a
 //! module). The first segment is read the way core reads it: a name a
@@ -16,15 +16,15 @@
 
 use lsp_types::{CompletionItem, CompletionTextEdit, Range, TextEdit, Url};
 
-use crate::analysis::imports;
-use crate::analysis::modules::{self, ChildModule, DeclKind};
-use crate::analysis::names;
-use crate::analysis::project::Project;
-use crate::analysis::source::ProjectSource;
-use crate::analysis::symbols;
 use crate::files::schema::completion::use_path;
 use crate::markup::trigger_suggest;
 use crate::parser;
+use crate::project::imports;
+use crate::project::modules::{self, ChildModule, DeclKind};
+use crate::project::names;
+use crate::project::source::ProjectSource;
+use crate::project::symbols;
+use crate::project::Project;
 use crate::util::{byte_range_to_lsp_range, segments_before, word_start};
 
 /// The path written before the word being typed in a type position.

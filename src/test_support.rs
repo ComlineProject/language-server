@@ -38,17 +38,17 @@ pub fn completions_at(source: &str, line: u32, character: u32) -> Vec<Completion
 /// The diagnostics of `source`, a schema on its own, which has to parse.
 pub fn diagnostics_in(source: &str) -> Vec<Diagnostic> {
     let files = [(test_uri(), source.to_string())];
-    let project = crate::analysis::project::Project::new(&files);
+    let project = crate::project::Project::new(&files);
     assert_eq!(project.docs.len(), 1, "doesn't parse: {source}");
     project_diagnostics(&project, 0)
 }
 
 /// The diagnostics of `project.docs[doc]`.
 pub fn project_diagnostics(
-    project: &crate::analysis::project::Project,
+    project: &crate::project::Project,
     doc: usize,
 ) -> Vec<Diagnostic> {
-    let names = crate::analysis::names::Names::of(project);
+    let names = crate::project::names::Names::of(project);
     crate::files::schema::diagnostics::project_diagnostics_with(project, &names, doc)
 }
 
@@ -128,7 +128,7 @@ pub fn write_tree<P: AsRef<Path>, T: AsRef<[u8]>>(
 pub mod connections {
     use lsp_types::Url;
 
-    use crate::analysis::source::SourceFile;
+    use crate::project::source::SourceFile;
 
     pub const MANIFEST: &str =
         "congregation app\nspecification_version = 1\nwire = { handshake = \"comline.handshake@2\" }\n";
@@ -204,7 +204,7 @@ pub mod core_fixes {
 pub mod unverified {
     use lsp_types::{Diagnostic, NumberOrString, Url};
 
-    use crate::analysis::source::SourceFile;
+    use crate::project::source::SourceFile;
 
     /// Allows `@unverified`, as a package that uses it has to.
     pub const ALLOWS: &str = "settings = { annotations = { unverified = { allowed = true } } }\n";

@@ -562,7 +562,7 @@ protocol Chat {
     /// A std validator nothing imports: no signature, no docs.
     #[test]
     fn a_std_validator_hovers_only_once_imported() {
-        let std = crate::analysis::stdlib::files(&crate::analysis::stdlib::root());
+        let std = crate::project::stdlib::files(&crate::project::stdlib::root());
         let uri = Url::parse("file:///pkg/src/none.ids").unwrap();
         let body = "@validators = [StringBounds()]\ntype FixedNum = u8[2]\n";
         let hover_on = |source: &str, line: u32| {
@@ -796,7 +796,7 @@ protocol Chat {
         let active_uri = Url::parse("file:///pkg/src/active.ids").unwrap();
         // Hover over "Request" in the field-type position.
         let position = Position::new(3, 9);
-        let std = crate::analysis::stdlib::files(&crate::analysis::stdlib::root());
+        let std = crate::project::stdlib::files(&crate::project::stdlib::root());
 
         let hover = get_hover_info_with_project(active_source, &active_uri, position, &std)
             .expect("std resolves");
@@ -809,8 +809,8 @@ protocol Chat {
         );
     }
 
-    fn package_with_dependency(active_uri: &str) -> Vec<crate::analysis::source::SourceFile> {
-        use crate::analysis::source::SourceFile;
+    fn package_with_dependency(active_uri: &str) -> Vec<crate::project::source::SourceFile> {
+        use crate::project::source::SourceFile;
         let _ = active_uri;
         vec![
             SourceFile::local(
@@ -843,7 +843,7 @@ protocol Chat {
 
     // ---- module docs on path segments ----
 
-    use crate::analysis::source::SourceFile;
+    use crate::project::source::SourceFile;
 
     fn local(path: &str, text: &str) -> SourceFile {
         SourceFile::local(
@@ -859,8 +859,8 @@ protocol Chat {
             local("src/api.ids", "//! The API.\n\nstruct Root {\n    id: u64\n}\n"),
             local("src/api/common.ids", "//! Things every API schema needs.\n\nstruct Error {\n    code: u32\n}\n"),
         ];
-        files.extend(crate::analysis::stdlib::files(
-            &crate::analysis::stdlib::root(),
+        files.extend(crate::project::stdlib::files(
+            &crate::project::stdlib::root(),
         ));
         files
     }
@@ -1150,7 +1150,7 @@ protocol Chat {
         // manifest here has a `settings` value that's itself a cross-package
         // reference (core used to panic on that shape with no override
         // available, and refuses it now).
-        use crate::analysis::source::SourceFile;
+        use crate::project::source::SourceFile;
 
         let source = "settings {\n    max_depth = 2\n}\n";
         let local_manifest = "congregation app\nspecification_version = 1\n";
@@ -1273,7 +1273,7 @@ protocol Chat {
 
 mod connection_sets {
     use super::*;
-    use crate::analysis::source::SourceFile;
+    use crate::project::source::SourceFile;
 
     fn file(path: &str, text: &str) -> SourceFile {
         SourceFile::local(Url::parse(&format!("file:///pkg/{path}")).unwrap(), text.to_string())

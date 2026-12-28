@@ -2,7 +2,7 @@
 //!
 //! Other schemas use the names in one, so besides what's wrong in it and what
 //! it completes, shows and fixes, there's finding and renaming a name, its
-//! outline and its colours. What a name means is worked out in `analysis`, for
+//! outline and its colours. What a name means is worked out in `project`, for
 //! the whole package.
 
 pub mod annotation_hover;

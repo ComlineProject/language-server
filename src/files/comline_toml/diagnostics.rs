@@ -20,9 +20,9 @@ use super::context::Context;
 use super::schema::is_wire_key;
 use super::shape::{analyse, package_entry, range, Analysis, Problem};
 use super::suggest::quoted_closest;
-use crate::analysis::components::{self, Missing};
 use crate::core_diagnostics::lsp_severity;
-use crate::analysis::{generation, manifest};
+use crate::project::components::{self, Missing};
+use crate::project::{generation, manifest};
 use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
 
 /// Every diagnostic for `text`, a `comline.toml`, in `context`.
@@ -541,8 +541,8 @@ mod tests {
     use super::super::codes::*;
     use super::super::test_support::rust_package;
     use super::*;
-    use crate::analysis::components::tests::TestStore;
-    use crate::analysis::manifest::DeclaredLanguage;
+    use crate::project::components::tests::TestStore;
+    use crate::project::manifest::DeclaredLanguage;
 
     fn codes(text: &str, context: &Context) -> Vec<(String, String)> {
         diagnostics(text, context)
@@ -999,7 +999,7 @@ mod tests {
     /// The context of a package declaring rust and typescript, whose one
     /// schema is `schema`.
     fn package_of(schema: &str) -> Context {
-        use crate::analysis::source::SourceFile;
+        use crate::project::source::SourceFile;
         let manifest = "congregation p\ncode_generation = {\n    languages = {\n        rust#1.85.0 = {}\n        typescript#5.0 = {}\n    }\n}\n";
         let files = vec![
             SourceFile::local(Url::parse("file:///p/config.idp").unwrap(), manifest.into()),
@@ -1137,7 +1137,7 @@ mod tests {
 
     #[test]
     fn a_dependencys_envelope_is_judged_by_its_frozen_facts() {
-        use crate::analysis::source::SourceFile;
+        use crate::project::source::SourceFile;
         // A dependency declares `com.acme.lines@1`, its profile beside its
         // config.idp: whether it writes JSON is that profile's `payload`,
         // frozen on the declaration, as `comline generation` reads it.
@@ -1244,7 +1244,7 @@ wire = { declares = {
 
     #[test]
     fn a_package_taking_the_defaults_uses_datagram3_and_comline2() {
-        use crate::analysis::source::SourceFile;
+        use crate::project::source::SourceFile;
         let used = |config: &str, schema: &str| {
             let files = vec![
                 SourceFile::local(

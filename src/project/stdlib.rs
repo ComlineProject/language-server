@@ -10,7 +10,7 @@
 use comline_core::package::stdlib;
 use lsp_types::Url;
 
-use crate::analysis::source::SourceFile;
+use crate::project::source::SourceFile;
 
 /// The dependency name std's files are owned by, and their first namespace
 /// segment.
@@ -82,7 +82,7 @@ pub fn owner(dependency: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::source::ProjectSource;
+    use crate::project::source::ProjectSource;
 
     #[test]
     fn std_files_are_named_by_their_std_namespace() {

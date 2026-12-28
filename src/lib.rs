@@ -1,7 +1,7 @@
 //! Comline language server.
 //!
-//! The **analysis** layer — `parser`, `core_diagnostics`, `file_kind`,
-//! `analysis`, `files`, `formatting`, `markup`, `util` — is always built and
+//! The **analysis** library — `parser`, `core_diagnostics`, `file_kind`,
+//! `project`, `files`, `formatting`, `markup`, `util` — is always built and
 //! depends only on `lsp-types` + `comline-core`, so it compiles for
 //! `wasm32-unknown-unknown`. The Comline playground links the crate with
 //! `default-features = false` and calls the same functions the LSP does.
@@ -17,10 +17,9 @@ pub mod files;
 pub mod formatting;
 pub mod markup;
 pub mod parser;
+pub mod project;
 pub mod util;
 pub mod version;
-
-pub mod analysis;
 
 #[cfg(test)]
 mod test_support;

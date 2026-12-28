@@ -10,9 +10,9 @@ use comline_core::schema::ir::frozen::unit::FrozenUnit;
 use comline_core::schema::ir::package_wire::apply_package_wire;
 use comline_core::wire::{official, WireKind, WireMapping as Suggested};
 
-use crate::analysis::manifest::{self, DeclaredLanguage};
-use crate::analysis::source::{self, ProjectSource};
 use crate::file_kind::FileKind;
+use crate::project::manifest::{self, DeclaredLanguage};
+use crate::project::source::{self, ProjectSource};
 
 /// A wire entry some package in view declares, and which one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,7 +50,7 @@ pub struct Context {
     /// ([`package_schemas`]), by namespace. `None` exactly when
     /// [`Context::used`] is.
     ///
-    /// [`package_schemas`]: crate::analysis::generation::package_schemas
+    /// [`package_schemas`]: crate::project::generation::package_schemas
     pub schemas: Option<Vec<(String, Vec<FrozenUnit>)>>,
     /// The package's `wire.format`.
     pub wire_format: String,
@@ -115,7 +115,7 @@ impl Context {
                 continue;
             }
             if file.dependency().is_some()
-                || crate::analysis::stdlib::is_std(uri)
+                || crate::project::stdlib::is_std(uri)
                 || FileKind::of(uri) != Some(FileKind::Schema)
             {
                 continue;
@@ -123,7 +123,7 @@ impl Context {
             match crate::parser::parse_document(text) {
                 Some(document) => {
                     let units = IncrementalInterpreter::from_declarations(document.0.clone());
-                    schemas.push((crate::analysis::imports::namespace_of(uri).join("/"), units));
+                    schemas.push((crate::project::imports::namespace_of(uri).join("/"), units));
                 }
                 None => complete = false,
             }
@@ -225,7 +225,7 @@ mod tests {
 
     #[test]
     fn the_context_reads_the_package() {
-        use crate::analysis::source::SourceFile;
+        use crate::project::source::SourceFile;
         let manifest = Url::parse("file:///p/config.idp").unwrap();
         let schema = Url::parse("file:///p/src/app.ids").unwrap();
         let dep = Url::parse("file:///d/config.idp").unwrap();

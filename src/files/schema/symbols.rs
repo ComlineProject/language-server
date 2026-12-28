@@ -1,8 +1,8 @@
 // Symbol provider for LSP document symbols
 
-use crate::analysis::project::Project;
-use crate::analysis::symbols;
 use crate::parser;
+use crate::project::symbols;
+use crate::project::Project;
 use crate::util::byte_range_to_lsp_range;
 use lsp_types::{DocumentSymbol, SymbolInformation, SymbolKind, Url};
 
@@ -234,7 +234,7 @@ protocol UserService {
     #[test]
     fn error_validator_and_settings_now_appear_in_the_outline() {
         // These three used to be entirely absent from the symbol table
-        // (`analysis::symbols::build_symbol_table` skipped them outright),
+        // (`project::symbols::build_symbol_table` skipped them outright),
         // so they never showed up here either.
         let source = "error NotFound {\n    message = \"missing\"\n}\n\nvalidator StringBounds for string {\n    min: u32\n}\n\nsettings AAA {\n    k = true\n}\n";
         let uri = Url::parse("file:///test.ids").unwrap();

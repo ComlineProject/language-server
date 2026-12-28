@@ -3,13 +3,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::analysis::generation;
-use crate::analysis::import_check::{self, UnresolvedImport, UnverifiedImport};
-use crate::analysis::names::Names;
-use crate::analysis::project::Project;
-use crate::analysis::stdlib;
-use crate::analysis::wire::{freeze_given_up, package_wire};
 use crate::core_diagnostics::{from_core, lsp_severity, lsp_tags, with_fix, with_notes};
+use crate::project::generation;
+use crate::project::import_check::{self, UnresolvedImport, UnverifiedImport};
+use crate::project::names::Names;
+use crate::project::stdlib;
+use crate::project::wire::{freeze_given_up, package_wire};
+use crate::project::Project;
 use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
 use comline_core::edition::{self, Edition};
 use comline_core::package::layout;
@@ -212,7 +212,7 @@ fn validation_diagnostics(
     // which skips them, so none of them had ever appeared in the editor.
     // They are reported here rather than by switching to
     // `check_and_from_declarations`, whose import and alias checks would
-    // duplicate `analysis::import_check`'s own.
+    // duplicate `project::import_check`'s own.
     let settings_errors = check_settings_conflicts(&document.0)
         .err()
         .unwrap_or_default();
@@ -273,7 +273,7 @@ fn validation_diagnostics(
     let table = errors
         .iter()
         .any(|e| narrows_to_name(e.code.id))
-        .then(|| crate::analysis::symbols::build_symbol_table(document, uri, source));
+        .then(|| crate::project::symbols::build_symbol_table(document, uri, source));
     let names = |span: (usize, usize)| -> (usize, usize) {
         table
             .as_ref()
@@ -413,7 +413,7 @@ pub fn project_diagnostics_with<'a>(
             &project.languages,
         ));
         diagnostics.extend(generation::connection_diagnostics(project, doc));
-        diagnostics.extend(crate::analysis::connections::diagnostics(project, doc));
+        diagnostics.extend(crate::project::connections::diagnostics(project, doc));
     }
     diagnostics.extend(reserved_name_diagnostic(project, doc));
     // What the package's edition deprecates or removes. A dependency's
@@ -507,7 +507,7 @@ fn judged_units(units: &[FrozenUnit], imports: &EditorImports) -> Judged {
     let mut written = judged.clone();
     // `@connection` isn't frozen, so the permission to write it is judged
     // on units it is put back on.
-    crate::analysis::connections::mark_for_gate(here.source, &mut written);
+    crate::project::connections::mark_for_gate(here.source, &mut written);
     wire.freeze_envelope(&mut judged);
 
     bounds::apply_default_bounds(&mut judged, &project.settings);
@@ -1358,12 +1358,12 @@ mod tests {
     #[test]
     fn std_validators_are_only_in_scope_through_a_use() {
         let in_package = |text: &str| {
-            let mut files = vec![crate::analysis::source::SourceFile::local(
+            let mut files = vec![crate::project::source::SourceFile::local(
                 Url::parse("file:///pkg/src/none.ids").unwrap(),
                 text.to_string(),
             )];
-            files.extend(crate::analysis::stdlib::files(
-                &crate::analysis::stdlib::root(),
+            files.extend(crate::project::stdlib::files(
+                &crate::project::stdlib::root(),
             ));
             let project = Project::new(files.iter());
             project_diagnostics(&project, 0)
@@ -1618,7 +1618,7 @@ mod tests {
 
     #[test]
     fn a_dependency_declares_wire_entries_too() {
-        let dependency = crate::analysis::source::SourceFile::of_dependency(
+        let dependency = crate::project::source::SourceFile::of_dependency(
             Url::parse("file:///deps/frames/config.idp").unwrap(),
             "congregation frames\nspecification_version = 1\n\
              wire = { declares = {\n    \"com.acme.frames@1\" = { kind = \"envelope\" profile = \"p.json\" }\n} }\n"
@@ -1776,7 +1776,7 @@ mod duplicate_declaration_tests {
     /// write in a `use`.
     #[test]
     fn a_known_namespace_qualifies_the_name() {
-        use crate::analysis::source::SourceFile;
+        use crate::project::source::SourceFile;
         let chat = Url::parse("file:///pkg/src/chat.ids").unwrap();
         let others = [SourceFile::local(
             Url::parse("file:///pkg/config.idp").unwrap(),
@@ -1801,7 +1801,7 @@ mod duplicate_declaration_tests {
 #[cfg(test)]
 mod reserved_schema_name_tests {
     use super::*;
-    use crate::analysis::source::SourceFile;
+    use crate::project::source::SourceFile;
     use crate::test_support::project_diagnostics;
     use lsp_types::NumberOrString;
 
@@ -1989,7 +1989,7 @@ mod edition_tests {
         assert_eq!(Project::new(files.iter()).edition, Edition::E1);
         // None named, or none known: the newest, as core reads it.
         assert_eq!(
-            crate::analysis::manifest::declared_edition("congregation app\n"),
+            crate::project::manifest::declared_edition("congregation app\n"),
             Edition::LATEST
         );
     }
@@ -2117,7 +2117,7 @@ mod chain_tests {
 #[cfg(test)]
 mod unverified_judgement_tests {
     use super::*;
-    use crate::analysis::source::SourceFile;
+    use crate::project::source::SourceFile;
     use crate::test_support::project_diagnostics;
     use crate::test_support::unverified::{code_of, files, ALLOWS, NO_HANDSHAKE, STRICT};
 
@@ -2516,8 +2516,8 @@ mod unverified_judgement_tests {
 #[cfg(test)]
 mod bare_own_path_tests {
     use super::*;
-    use crate::analysis::source::SourceFile;
     use crate::core_diagnostics::FIX_DATA;
+    use crate::project::source::SourceFile;
     use crate::test_support::{fix_of, project_diagnostics};
     use crate::util::position_to_offset;
     use comline_core::schema::ir::compiler::import_resolver::BARE_OWN_SCHEMA_PATH;
@@ -2670,7 +2670,7 @@ mod bare_own_path_tests {
         ] {
             let chat = format!("{header}\n\nstruct S {{\n    id: u64\n}}\n");
             let mut files = package(&chat);
-            files.extend(crate::analysis::stdlib::files(&crate::analysis::stdlib::root()));
+            files.extend(crate::project::stdlib::files(&crate::project::stdlib::root()));
             let found = diagnostics_of(&files);
             assert!(
                 !found.iter().any(is_bare),
@@ -2733,8 +2733,8 @@ mod bare_own_path_tests {
 #[cfg(test)]
 mod reference_tests {
     use super::*;
-    use crate::analysis::source::SourceFile;
     use crate::core_diagnostics::FIX_DATA;
+    use crate::project::source::SourceFile;
     use crate::test_support::project_diagnostics;
     use lsp_types::{NumberOrString, TextEdit};
 
@@ -2853,8 +2853,8 @@ mod reference_tests {
                 local("src/chat.ids", chat),
             ];
             files.extend(other.map(|text| local("src/other.ids", text)));
-            files.extend(crate::analysis::stdlib::files(
-                &crate::analysis::stdlib::root(),
+            files.extend(crate::project::stdlib::files(
+                &crate::project::stdlib::root(),
             ));
             let project = Project::new(&files);
             let doc = project.index_of(&files[1].uri).expect("chat.ids parses");
@@ -2933,8 +2933,8 @@ mod reference_tests {
     #[test]
     fn a_full_path_into_std_needs_no_use() {
         let mut files = package("struct S {\n    r: std::http::Request\n}\n");
-        files.extend(crate::analysis::stdlib::files(
-            &crate::analysis::stdlib::root(),
+        files.extend(crate::project::stdlib::files(
+            &crate::project::stdlib::root(),
         ));
         let project = Project::new(&files);
         let found = project_diagnostics(&project, project.index_of(&files[1].uri).unwrap());
@@ -3054,7 +3054,7 @@ mod reference_tests {
 #[cfg(test)]
 mod connection_set_tests {
     use super::*;
-    use crate::analysis::source::SourceFile;
+    use crate::project::source::SourceFile;
     use crate::test_support::project_diagnostics;
     use lsp_types::NumberOrString;
 
@@ -3356,7 +3356,7 @@ mod connection_set_tests {
         project: &Project,
         text: &str,
     ) -> Vec<(String, lsp_types::Range)> {
-        crate::analysis::connections::manifest_diagnostics(project, text)
+        crate::project::connections::manifest_diagnostics(project, text)
             .into_iter()
             .filter_map(|d| match d.code {
                 Some(NumberOrString::String(code)) => Some((code, d.range)),

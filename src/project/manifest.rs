@@ -7,9 +7,9 @@
 
 use comline_core::package::config::dependency::{DependencyConfig, DependencySource};
 
-use crate::analysis::source::{own_manifest, ProjectSource};
 use crate::file_kind::FileKind;
 use crate::parser;
+use crate::project::source::{own_manifest, ProjectSource};
 
 /// A dependency declared in the package's `config.idp`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -680,7 +680,7 @@ mod tests {
     use lsp_types::Url;
 
     use super::*;
-    use crate::analysis::source::SourceFile;
+    use crate::project::source::SourceFile;
 
     #[test]
     fn reads_every_kind_of_declared_dependency() {

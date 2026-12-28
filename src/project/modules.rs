@@ -14,9 +14,9 @@ use comline_core::schema::idl::vocabulary::{self, KeywordKind};
 use comline_core::schema::ir::compiler::import_resolver;
 use lsp_types::Url;
 
-use crate::analysis::imports;
-use crate::analysis::names;
-use crate::analysis::project::{Project, ProjectDoc};
+use crate::project::imports;
+use crate::project::names;
+use crate::project::{Project, ProjectDoc};
 use crate::util::{follows_keyword, in_comment_or_string, path_at};
 
 /// What a path segment names.
@@ -310,7 +310,7 @@ pub(crate) fn starts_with_use(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::source::SourceFile;
+    use crate::project::source::SourceFile;
 
     const MANIFEST: &str = "congregation app\nspecification_version = 1\n\ndependencies = {\n    shared = {\n        path = \"../shared\"\n    }\n}\n";
 

@@ -35,11 +35,11 @@ use comline_core::schema::ir::package_wire::apply_package_wire;
 use comline_core::settings::{SettingsDict, SettingsSpans};
 use lsp_types::{Diagnostic, DiagnosticSeverity, SymbolKind};
 
-use crate::analysis::components::{self, Missing};
 use crate::core_diagnostics::lsp_severity;
-use crate::analysis::project::Project;
-use crate::analysis::manifest::DeclaredLanguage;
-use crate::analysis::symbols::Namespace;
+use crate::project::components::{self, Missing};
+use crate::project::manifest::DeclaredLanguage;
+use crate::project::symbols::Namespace;
+use crate::project::Project;
 use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
 
 /// A use of a feature the declared language's generator refuses.
@@ -457,7 +457,7 @@ pub fn summary(language: &str, version: &str) -> Option<String> {
 mod tests {
     use lsp_types::Url;
 
-    use crate::analysis::project::Project;
+    use crate::project::Project;
     use crate::test_support::project_diagnostics;
 
     /// The generation diagnostics of the package's `files` (a manifest is
@@ -712,15 +712,15 @@ mod tests {
         let manifest = format!(
             "congregation app\nspecification_version = 1\n\ncode_generation = {{\n    languages = {{\n{languages}    }}\n}}\n{rest}"
         );
-        let languages = crate::analysis::manifest::declared_languages(&manifest);
-        let settings = crate::analysis::manifest::declared_settings(&manifest);
+        let languages = crate::project::manifest::declared_languages(&manifest);
+        let settings = crate::project::manifest::declared_settings(&manifest);
         let dependencies: Vec<_> = dependencies
             .iter()
             .map(|(name, target)| {
                 let (language, version) = target.split_once('#').unwrap();
                 (
                     name.to_string(),
-                    crate::analysis::manifest::DeclaredLanguage {
+                    crate::project::manifest::DeclaredLanguage {
                         language: language.into(),
                         version: version.into(),
                     },

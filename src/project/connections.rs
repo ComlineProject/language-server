@@ -29,14 +29,14 @@ use comline_core::schema::ir::frozen::unit_items;
 use comline_core::schema::ir::package_wire::PackageWire;
 use lsp_types::{Diagnostic, Hover, MarkedString};
 
-use crate::analysis::manifest::key_span;
-use crate::analysis::project::Project;
-use crate::analysis::source::{is_manifest, own_manifest, ProjectSource};
-use crate::analysis::symbols::Namespace;
-use crate::analysis::wire::package_wire;
 use crate::core_diagnostics::from_core;
 use crate::markup::{code, hover};
 use crate::parser;
+use crate::project::manifest::key_span;
+use crate::project::source::{is_manifest, own_manifest, ProjectSource};
+use crate::project::symbols::Namespace;
+use crate::project::wire::package_wire;
+use crate::project::Project;
 use crate::util::{code_only, is_declaration_keyword};
 
 /// The annotation's key, as core spells it.
@@ -621,7 +621,7 @@ fn protocol_of(context: &str) -> Option<&str> {
 fn narrowed(
     finding: &comline_core::diagnostics::Diagnostic,
     protocol: &core_sets::Protocol,
-    here: &crate::analysis::project::ProjectDoc,
+    here: &crate::project::ProjectDoc,
 ) -> Option<(usize, usize)> {
     let span = finding.span?;
     if span != protocol.span {

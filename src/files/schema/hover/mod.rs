@@ -3,15 +3,15 @@
 #[cfg(test)]
 mod tests;
 
-use crate::analysis::connections;
-use crate::analysis::manifest;
-use crate::analysis::modules::{self, Module};
-use crate::analysis::names::Names;
-use crate::analysis::project::Project;
-use crate::analysis::source::ProjectSource;
-use crate::analysis::symbols::Symbol;
 use crate::files::schema::annotation_hover::AnnotationHover;
 use crate::markup::{code, hover, recognized_keys};
+use crate::project::connections;
+use crate::project::manifest;
+use crate::project::modules::{self, Module};
+use crate::project::names::Names;
+use crate::project::source::ProjectSource;
+use crate::project::symbols::Symbol;
+use crate::project::Project;
 use crate::util::{byte_range_to_lsp_range, in_comment_or_string, position_to_offset, word_range_at};
 
 use comline_core::package::config::ir::frozen::wire_format;

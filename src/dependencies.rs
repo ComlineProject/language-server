@@ -16,9 +16,9 @@ use comline_core::package::config::edit;
 use comline_core::package::layout::SCHEMAS_DIR;
 use lsp_types::{Diagnostic, DiagnosticSeverity, Url};
 
-use crate::analysis::manifest::{self, DeclaredLanguage};
 use crate::files::package_config::acceptance;
 use crate::parser;
+use crate::project::manifest::{self, DeclaredLanguage};
 use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
 
 
@@ -157,7 +157,7 @@ pub fn dependency_languages(package_dir: &Path, manifest: &str) -> Vec<(String, 
             let text = std::fs::read_to_string(dir.join(MANIFEST)).ok()?;
             Some((
                 dependency.name,
-                crate::analysis::manifest::declared_languages(&text),
+                crate::project::manifest::declared_languages(&text),
             ))
         })
         .flat_map(|(name, languages)| languages.into_iter().map(move |l| (name.clone(), l)))

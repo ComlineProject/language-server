@@ -1,7 +1,7 @@
 //! `config.idp`: what a package is, its settings, what it depends on and the
 //! languages it generates.
 //!
-//! What it declares is read in `analysis::manifest`, since the package's
+//! What it declares is read in `project::manifest`, since the package's
 //! schemas depend on it too. Its keys are otherwise the client's
 //! (`idpSchema.ts`, generated from core's): a hover or a completion here
 //! answers only where the client can't.

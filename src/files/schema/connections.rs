@@ -10,10 +10,10 @@
 
 use lsp_types::{CompletionItem, CompletionItemKind, Hover};
 
-use crate::analysis::connections::{self, protocol_list, set_hover, Set};
-use crate::analysis::project::Project;
-use crate::analysis::source::ProjectSource;
 use crate::markup::markdown;
+use crate::project::connections::{self, protocol_list, set_hover, Set};
+use crate::project::source::ProjectSource;
+use crate::project::Project;
 
 /// The package's set `name`, with what `files` (the package's, its manifest
 /// among them) say of it; `source` is the file being edited, which `files`

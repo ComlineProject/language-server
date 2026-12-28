@@ -40,9 +40,9 @@ use comline_core::schema::ir::unverified::chain::{Chains, PackageRef, Tails};
 use comline_core::schema::ir::unverified::Acknowledgement;
 use comline_core::utils::codemap::CodeMap;
 
-use crate::analysis::imports::ResolvedUse;
-use crate::analysis::project::Project;
-use crate::analysis::stdlib;
+use crate::project::imports::ResolvedUse;
+use crate::project::stdlib;
+use crate::project::Project;
 
 /// The names of a project, as core's reference rule reads them.
 pub struct Names<'p, 'a> {
@@ -384,7 +384,7 @@ fn manifest(project: &Project) -> String {
     // Not a dependency's name: `std` is the library's own, and core refuses
     // the prefixes.
     names.retain(|name| {
-        *name != stdlib::NAME && !crate::analysis::modules::is_relative_prefix(name)
+        *name != stdlib::NAME && !crate::project::modules::is_relative_prefix(name)
     });
 
     let mut text = String::from("congregation package\n");

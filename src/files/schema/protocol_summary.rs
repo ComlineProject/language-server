@@ -394,7 +394,7 @@ pub fn extend(
         let document = crate::parser::parse_document(source)?;
         let name = target(&document, source, offset, word, annotation_key)?;
         let package_dir = package_dir(uri)?;
-        let schema = crate::analysis::imports::namespace_of(uri).join("::");
+        let schema = crate::project::imports::namespace_of(uri).join("::");
         summary(&package_dir, &schema, &name)
     })() else {
         return hover;

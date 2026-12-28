@@ -1,7 +1,7 @@
 // Rename handler - renames symbols across the project
 
-use crate::analysis::project::{Project, Target};
-use crate::analysis::source::ProjectSource;
+use crate::project::source::ProjectSource;
+use crate::project::{Project, Target};
 use crate::util::{byte_range_to_lsp_range, is_identifier, position_to_offset, word_range_at};
 use lsp_types::{Position, Range, TextEdit, Url, WorkspaceEdit};
 use std::collections::HashMap;
@@ -491,8 +491,8 @@ struct Request {
         .is_none());
     }
 
-    fn package_with_dependency(active_uri: &str) -> Vec<crate::analysis::source::SourceFile> {
-        use crate::analysis::source::SourceFile;
+    fn package_with_dependency(active_uri: &str) -> Vec<crate::project::source::SourceFile> {
+        use crate::project::source::SourceFile;
         let _ = active_uri;
         vec![
             SourceFile::local(

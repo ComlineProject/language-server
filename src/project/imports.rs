@@ -15,7 +15,7 @@ use comline_core::schema::idl::grammar::{Declaration, Document};
 use comline_core::schema::ir::compiler::import_resolver::{resolve_path, ResolvedImport};
 use lsp_types::{Range, TextEdit, Url};
 
-use crate::analysis::modules::in_use_statement;
+use crate::project::modules::in_use_statement;
 use crate::util::{code_only, in_comment_or_string, matching_brace, offset_to_position};
 
 /// Derive a namespace from a file's URI: `layout::schemas_root_for` finds

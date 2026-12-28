@@ -469,7 +469,7 @@ fn envelope_is_unmarked_once_the_schema_allows_it() {
 }
 #[test]
 fn settings_taken_from_a_dependency_decide_which_annotations_are_marked() {
-    use crate::analysis::source::SourceFile;
+    use crate::project::source::SourceFile;
     let url = |path: &str| Url::parse(&format!("file:///{path}")).unwrap();
     let files = [
         SourceFile::local(
@@ -829,7 +829,7 @@ fn a_validators_list_is_its_own_context() {
 }
 fn validator_completions(source: &str) -> Vec<CompletionItem> {
     let uri = Url::parse("file:///pkg/src/api.ids").unwrap();
-    let std = crate::analysis::stdlib::files(&crate::analysis::stdlib::root());
+    let std = crate::project::stdlib::files(&crate::project::stdlib::root());
     let position = crate::util::offset_to_position(source, source.find('|').unwrap());
     get_completions_with_project(&source.replace('|', ""), &uri, position, &std)
 }
@@ -1005,8 +1005,8 @@ fn a_type_declared_here_is_not_offered_from_another_file() {
         .collect();
     assert_eq!(labels.len(), 1, "only the local `Message`: {labels:?}");
 }
-fn package_with_dependency(active_uri: &str) -> Vec<crate::analysis::source::SourceFile> {
-    use crate::analysis::source::SourceFile;
+fn package_with_dependency(active_uri: &str) -> Vec<crate::project::source::SourceFile> {
+    use crate::project::source::SourceFile;
     let _ = active_uri;
     vec![
         SourceFile::local(
@@ -1096,15 +1096,15 @@ fn the_language_deprecates_no_completion_yet() {
 fn an_unimported_own_type_adds_a_package_path_and_a_dependencys_type_its_own_name() {
     let uri = Url::parse("file:///pkg/src/chat.ids").unwrap();
     let files = vec![
-        crate::analysis::source::SourceFile::local(
+        crate::project::source::SourceFile::local(
             Url::parse("file:///pkg/config.idp").unwrap(),
             "congregation app\nspecification_version = 1\n\ndependencies = {\n    shared = {\n        path = \"../shared\"\n    }\n}\n".to_string(),
         ),
-        crate::analysis::source::SourceFile::local(
+        crate::project::source::SourceFile::local(
             Url::parse("file:///pkg/src/api/common.ids").unwrap(),
             "struct Error {\n    code: u32\n}\n".to_string(),
         ),
-        crate::analysis::source::SourceFile::of_dependency(
+        crate::project::source::SourceFile::of_dependency(
             Url::parse("file:///shared/src/models.ids").unwrap(),
             "struct Thing {\n    id: u64\n}\n".to_string(),
             "shared",
@@ -1147,7 +1147,7 @@ fn type_completions_in(file: &str, source: &str) -> Vec<CompletionItem> {
 
 /// [`type_completions_in`], with the cursor at byte `offset` of `source`.
 fn completions_in_package(file: &str, source: &str, offset: usize) -> Vec<CompletionItem> {
-    use crate::analysis::source::SourceFile;
+    use crate::project::source::SourceFile;
     let uri = Url::parse(&format!("file:///pkg/src/{file}")).unwrap();
     let mut files = vec![
         SourceFile::local(
@@ -1173,7 +1173,7 @@ fn completions_in_package(file: &str, source: &str, offset: usize) -> Vec<Comple
             vec!["shared".to_string(), "models".to_string()],
         ),
     ];
-    files.extend(crate::analysis::stdlib::files(&crate::analysis::stdlib::root()));
+    files.extend(crate::project::stdlib::files(&crate::project::stdlib::root()));
     // The file being edited isn't one of the other files.
     files.retain(|file| file.uri != uri);
     let at = crate::util::offset_to_position(source, offset);
