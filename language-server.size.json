@@ -1,12 +1,12 @@
 {
   "artifacts": {
     "comline-lsp": {
-      "bytes": 10001120,
-      "gzip_bytes": 4170932
+      "bytes": 9999008,
+      "gzip_bytes": 4169037
     }
   },
-  "commit": "900d99af10530d19f7e1e1bfe6864187291b879f",
+  "commit": "cf2cbb3c4c5ba0488cd7632346db44206363eb92",
   "format": 1,
-  "run": "https://github.com/ComlineProject/language-server/actions/runs/52202542051",
+  "run": "https://github.com/ComlineProject/language-server/actions/runs/52203246929",
   "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
 }

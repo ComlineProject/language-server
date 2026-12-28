@@ -1,14 +1,14 @@
 {
-  "commit": "900d99af10530d19f7e1e1bfe6864187291b879f",
+  "commit": "cf2cbb3c4c5ba0488cd7632346db44206363eb92",
   "format": 1,
   "profile": "release",
-  "run": "https://github.com/ComlineProject/language-server/actions/runs/52202542051",
+  "run": "https://github.com/ComlineProject/language-server/actions/runs/52203246929",
   "runner": "github-hosted",
   "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
-  "total_seconds": 122.47,
+  "total_seconds": 164.03,
   "units": {
     "comline-language-server": {
-      "seconds": 77.86
+      "seconds": 102.31
     }
   }
 }
