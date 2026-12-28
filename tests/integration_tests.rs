@@ -46,7 +46,7 @@ fn test_document_store() {
 
 #[test]
 fn test_position_conversion() {
-    use comline_language_server::util::{offset_to_position, position_to_offset};
+    use comline_language_server::text::{offset_to_position, position_to_offset};
 
     let text = "line1\nline2\nline3";
 

@@ -2,7 +2,7 @@
 
 use crate::project::source::ProjectSource;
 use crate::project::{Project, Target};
-use crate::util::{byte_range_to_lsp_range, is_identifier, position_to_offset, word_range_at};
+use crate::text::{byte_range_to_lsp_range, is_identifier, position_to_offset, word_range_at};
 use lsp_types::{Position, Range, TextEdit, Url, WorkspaceEdit};
 use std::collections::HashMap;
 
@@ -112,7 +112,7 @@ mod tests {
                       struct Holder {\n    t: Test\n}\n";
         let uri = Url::parse("file:///test.ids").unwrap();
         let offset = source.find("struct Test").unwrap() + "struct ".len();
-        let position = crate::util::offset_to_position(source, offset);
+        let position = crate::text::offset_to_position(source, offset);
 
         let edit = rename_symbol(source, &uri, position, "Renamed").expect("should rename");
         let changes = edit.changes.unwrap();
@@ -193,7 +193,7 @@ struct Request {
             })
             .collect();
         let (uri, text) = files[0].clone();
-        let at = crate::util::offset_to_position(&text, text.find(old).unwrap());
+        let at = crate::text::offset_to_position(&text, text.find(old).unwrap());
         let edit = rename_symbol_with_project(&text, &uri, at, new, &files[1..]).unwrap();
 
         for (uri, mut edits) in edit.changes.unwrap() {
@@ -339,7 +339,7 @@ struct Request {
         let position = |after: &str| {
             let from = source.find(after).unwrap();
             let offset = from + source[from..].find("Message").unwrap();
-            crate::util::offset_to_position(source, offset)
+            crate::text::offset_to_position(source, offset)
         };
         for after in [
             "/// A",

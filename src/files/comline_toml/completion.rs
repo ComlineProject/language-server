@@ -7,7 +7,7 @@ use super::context::{describe_wire_entry, Context, KnownWireEntry};
 use super::schema;
 use crate::markup::markdown;
 use crate::project::components;
-use crate::util::position_to_offset;
+use crate::text::position_to_offset;
 
 /// The table the line at `line` is in, as a schema path, from the nearest
 /// header above it: `[generate]` -> `generate`, `[[generate.target]]` ->

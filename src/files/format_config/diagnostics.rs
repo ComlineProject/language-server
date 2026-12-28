@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use comline_formatter::config::{idf, Config, ConfigError, Entry, Value, IDF_FILE, KDL_FILE};
 use lsp_types::{self as lsp, Diagnostic, DiagnosticSeverity};
 
-use crate::core_diagnostics::generate_diagnostics;
+use crate::core_diagnostics::{comline_diagnostic, generate_diagnostics};
 use crate::parser;
-use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
+use crate::text::byte_range_to_lsp_range;
 
 /// The `code` of a setting the formatter refuses.
 pub const INVALID: &str = "format-config::invalid";
@@ -144,7 +144,7 @@ mod tests {
         diagnostics(text, path)
             .into_iter()
             .map(|d| {
-                let at = |p| crate::util::position_to_offset(text, p).unwrap();
+                let at = |p| crate::text::position_to_offset(text, p).unwrap();
                 (text[at(d.range.start)..at(d.range.end)].to_string(), d.message)
             })
             .collect()

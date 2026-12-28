@@ -5,7 +5,7 @@ use lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Position};
 use super::context::{describe_wire_entry, Context};
 use super::schema::{self, is_wire_key};
 use super::shape::analyse;
-use crate::util::{byte_range_to_lsp_range, position_to_offset};
+use crate::text::{byte_range_to_lsp_range, position_to_offset};
 
 /// Hover: a key's description from the schema; for a `wire` key, the
 /// wire entry's declaration.

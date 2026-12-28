@@ -16,7 +16,7 @@ use crate::parser;
 use crate::project::connections::{self, declared_table, set_hover, Set};
 use crate::project::source::ProjectSource;
 use crate::project::Project;
-use crate::util::{in_comment_or_string, position_to_offset};
+use crate::text::{in_comment_or_string, position_to_offset};
 
 /// Hover in `text`, a `config.idp`. `files` is the package's, as the editor sees
 /// it: only asked for where the text alone doesn't answer.
@@ -189,7 +189,7 @@ mod tests {
     use super::*;
     use crate::test_support::connections::{package, MANIFEST};
     use crate::test_support::hover_text;
-    use crate::util::offset_to_position;
+    use crate::text::offset_to_position;
 
     #[test]
     fn hovering_a_declared_language_shows_what_its_generator_supports() {

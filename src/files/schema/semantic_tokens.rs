@@ -9,7 +9,7 @@
 use comline_core::schema::idl::vocabulary;
 use lsp_types::{SemanticToken, SemanticTokenType, SemanticTokens, SemanticTokensResult, Url};
 
-use crate::util::{comments_and_strings, is_ident_char, utf16_len, word_start};
+use crate::text::{comments_and_strings, is_ident_char, utf16_len, word_start};
 
 /// What the server tells the client a token's type means: the constants below
 /// are indices into it.

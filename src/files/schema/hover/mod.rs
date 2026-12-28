@@ -12,7 +12,7 @@ use crate::project::names::Names;
 use crate::project::source::ProjectSource;
 use crate::project::symbols::Symbol;
 use crate::project::Project;
-use crate::util::{byte_range_to_lsp_range, in_comment_or_string, position_to_offset, word_range_at};
+use crate::text::{byte_range_to_lsp_range, in_comment_or_string, position_to_offset, word_range_at};
 
 use comline_core::package::config::ir::frozen::wire_format;
 use comline_core::schema::idl::annotations;

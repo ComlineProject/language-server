@@ -30,7 +30,7 @@ use crate::project::manifest::DependencyKind;
 use crate::project::stdlib;
 use crate::project::symbols::Namespace;
 use crate::project::{Project, ProjectDoc};
-use crate::util::{clamped, follows_keyword, word_occurrences};
+use crate::text::{clamped, follows_keyword, word_occurrences};
 
 /// What [`check`] found for one file.
 pub struct ImportCheck {

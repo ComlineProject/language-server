@@ -24,7 +24,7 @@ use comline_core::schema::idl::grammar::{Declaration, Document};
 use comline_core::schema::ir::unverified::chain::text::MAX_SHOWN;
 use lsp_types::{Hover, HoverContents, MarkedString, Position, Url};
 
-use crate::util::{position_to_offset, word_range_at};
+use crate::text::{position_to_offset, word_range_at};
 
 /// The protocol a hover at `offset` is about: its name, or an `@envelope` /
 /// `@handshake` written on it. `word` is the word under the cursor and
@@ -535,7 +535,7 @@ mod tests {
 
     fn target_at(offset: usize) -> Option<String> {
         let document = crate::parser::parse(SCHEMA).unwrap().document.unwrap();
-        let (start, end) = crate::util::word_range_at(SCHEMA, offset).unwrap();
+        let (start, end) = crate::text::word_range_at(SCHEMA, offset).unwrap();
         target(&document, SCHEMA, offset, &SCHEMA[start..end], SCHEMA[..start].ends_with('@'))
     }
 

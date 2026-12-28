@@ -2,7 +2,7 @@
 
 use crate::project::source::ProjectSource;
 use crate::project::Project;
-use crate::util::position_to_offset;
+use crate::text::position_to_offset;
 use lsp_types::{Location, Position, Url};
 
 /// Find all references to the symbol at a position across this file and

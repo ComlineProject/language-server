@@ -830,7 +830,7 @@ fn a_validators_list_is_its_own_context() {
 fn validator_completions(source: &str) -> Vec<CompletionItem> {
     let uri = Url::parse("file:///pkg/src/api.ids").unwrap();
     let std = crate::project::stdlib::files(&crate::project::stdlib::root());
-    let position = crate::util::offset_to_position(source, source.find('|').unwrap());
+    let position = crate::text::offset_to_position(source, source.find('|').unwrap());
     get_completions_with_project(&source.replace('|', ""), &uri, position, &std)
 }
 #[test]
@@ -918,7 +918,7 @@ fn imported_items(source: &str) -> Vec<(String, String, Option<String>)> {
         Url::parse("file:///pkg/src/types.ids").unwrap(),
         TYPES.to_string(),
     )];
-    let end = crate::util::offset_to_position(source, source.len());
+    let end = crate::text::offset_to_position(source, source.len());
     get_completions_with_project(source, &uri, end, &others)
         .into_iter()
         .filter(|c| c.detail.as_deref().is_some_and(|d| d.contains("types.ids")))
@@ -997,7 +997,7 @@ fn a_type_declared_here_is_not_offered_from_another_file() {
         Url::parse("file:///pkg/src/types.ids").unwrap(),
         TYPES.to_string(),
     )];
-    let at = crate::util::offset_to_position(&finished, source.len());
+    let at = crate::text::offset_to_position(&finished, source.len());
     let labels: Vec<_> = get_completions_with_project(&finished, &uri, at, &others)
         .into_iter()
         .filter(|c| c.label == "Message")
@@ -1027,7 +1027,7 @@ fn dependency_types_are_offered_after_the_packages_own() {
     let source = "struct S {\n    m: ";
     let uri = Url::parse("file:///pkg/src/chat.ids").unwrap();
     let others = package_with_dependency("file:///pkg/src/chat.ids");
-    let end = crate::util::offset_to_position(source, source.len());
+    let end = crate::text::offset_to_position(source, source.len());
     let items = get_completions_with_project(source, &uri, end, &others);
     let user = items
         .iter()
@@ -1112,7 +1112,7 @@ fn an_unimported_own_type_adds_a_package_path_and_a_dependencys_type_its_own_nam
         ),
     ];
     let source = "struct S {\n    m: ";
-    let items = get_completions_with_project(source, &uri, crate::util::offset_to_position(source, source.len()), &files);
+    let items = get_completions_with_project(source, &uri, crate::text::offset_to_position(source, source.len()), &files);
     let detail = |label: &str| {
         items
             .iter()
@@ -1176,7 +1176,7 @@ fn completions_in_package(file: &str, source: &str, offset: usize) -> Vec<Comple
     files.extend(crate::project::stdlib::files(&crate::project::stdlib::root()));
     // The file being edited isn't one of the other files.
     files.retain(|file| file.uri != uri);
-    let at = crate::util::offset_to_position(source, offset);
+    let at = crate::text::offset_to_position(source, offset);
     get_completions_with_project(source, &uri, at, &files)
 }
 
@@ -1362,7 +1362,7 @@ fn connection_files() -> Vec<(Url, String)> {
 /// `connection_files`.
 fn connection_labels(source: &str) -> Vec<String> {
     let uri = Url::parse("file:///pkg/src/chat.ids").unwrap();
-    let at = crate::util::offset_to_position(source, source.len());
+    let at = crate::text::offset_to_position(source, source.len());
     get_completions_with_project(source, &uri, at, &connection_files())
         .into_iter()
         .map(|c| c.label)
@@ -1402,7 +1402,7 @@ fn with_no_set_anywhere_there_is_nothing_to_offer() {
 fn a_set_names_its_protocols() {
     let uri = Url::parse("file:///pkg/src/chat.ids").unwrap();
     let source = "@connection = ";
-    let at = crate::util::offset_to_position(source, source.len());
+    let at = crate::text::offset_to_position(source, source.len());
     let items = get_completions_with_project(source, &uri, at, &connection_files());
     let admin = items.iter().find(|i| i.label == "admin").unwrap();
     assert_eq!(admin.detail.as_deref(), Some("set of 2 protocols"));

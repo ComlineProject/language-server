@@ -3,7 +3,7 @@
 //!
 //! None uses another's. What two of them need is about the package, in
 //! `project`, about what core says of a file, in `core_diagnostics`, about
-//! what the editor is shown, in `markup`, or about any text, in `util`.
+//! what the editor is shown, in `markup`, or about any text, in `text`.
 //!
 //! [`FileKind`]: crate::file_kind::FileKind
 

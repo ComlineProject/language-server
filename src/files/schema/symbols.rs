@@ -3,7 +3,7 @@
 use crate::parser;
 use crate::project::symbols;
 use crate::project::Project;
-use crate::util::byte_range_to_lsp_range;
+use crate::text::byte_range_to_lsp_range;
 use lsp_types::{DocumentSymbol, SymbolInformation, SymbolKind, Url};
 
 /// Get document symbols for outline view

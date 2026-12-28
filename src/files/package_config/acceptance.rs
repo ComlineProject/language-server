@@ -14,7 +14,8 @@
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 
-use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
+use crate::core_diagnostics::comline_diagnostic;
+use crate::text::byte_range_to_lsp_range;
 
 use comline_core::package::config::dependency::DependencyConfig;
 use comline_core::schema::ir::frozen::unit::Guarantee;

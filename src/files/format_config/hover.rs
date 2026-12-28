@@ -5,7 +5,7 @@ use lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Position};
 
 use super::keys::{describe, keys_in, RULES};
 use super::outline::outline;
-use crate::util::{byte_range_to_lsp_range, position_to_offset};
+use crate::text::{byte_range_to_lsp_range, position_to_offset};
 
 /// Hover: what a key means and takes, on the key or its value; what a
 /// selector picks.

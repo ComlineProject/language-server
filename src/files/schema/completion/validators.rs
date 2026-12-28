@@ -22,7 +22,7 @@ use crate::parser;
 use crate::project::import_check::{self, declares_validator, Target};
 use crate::project::source::ProjectSource;
 use crate::project::{Project, ProjectDoc};
-use crate::util::{code_only, matching_brace};
+use crate::text::{code_only, matching_brace};
 
 /// Validator names for an entry of the list.
 pub(super) fn names<S: ProjectSource>(

@@ -1,13 +1,32 @@
-//! Core's diagnostics as the editor shows them, whatever file they're about, and
-//! the fixes they carry.
+//! Diagnostics as the editor shows them, whatever file they're about: core's, with
+//! the fixes they carry, and this server's own.
 
 use comline_core::diagnostics::{Fix, Severity};
 use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, Diagnostic,
-    DiagnosticSeverity, DiagnosticTag, TextEdit, Url,
+    DiagnosticSeverity, DiagnosticTag, NumberOrString, Range, TextEdit, Url,
 };
 
-use crate::util::{byte_range_to_lsp_range, comline_diagnostic, file_edit, overlaps};
+use crate::edits::{file_edit, overlaps};
+use crate::text::byte_range_to_lsp_range;
+
+/// A diagnostic from this server: `range`, `severity`, `code` and `message`,
+/// sourced `comline`. Anything more is set on top with `..`.
+pub fn comline_diagnostic(
+    range: Range,
+    severity: DiagnosticSeverity,
+    code: Option<&str>,
+    message: String,
+) -> Diagnostic {
+    Diagnostic {
+        range,
+        severity: Some(severity),
+        code: code.map(|code| NumberOrString::String(code.to_string())),
+        source: Some("comline".to_string()),
+        message,
+        ..Default::default()
+    }
+}
 
 /// The errors of a schema or `config.idp` that doesn't parse
 /// ([`parser::parse`], [`parser::parse_idp`]), as the editor shows them.

@@ -3,7 +3,7 @@
 use crate::project::modules;
 use crate::project::source::ProjectSource;
 use crate::project::Project;
-use crate::util::position_to_offset;
+use crate::text::position_to_offset;
 use lsp_types::{GotoDefinitionResponse, Location, Position, Range, Url};
 
 /// Find the definition of a symbol at a position, in this file or in
@@ -78,7 +78,7 @@ mod tests {
                       struct Holder {\n    t: Test\n}\n";
         let uri = Url::parse("file:///test.ids").unwrap();
         let offset = source.find("t: Test").unwrap() + "t: ".len();
-        let position = crate::util::offset_to_position(source, offset);
+        let position = crate::text::offset_to_position(source, offset);
 
         let Some(GotoDefinitionResponse::Scalar(location)) =
             find_definition(source, &uri, position)
@@ -384,7 +384,7 @@ struct User {
     fn definition_in(file: &str, source: &str, needle: &str) -> Option<Location> {
         let uri = Url::parse(&format!("file:///pkg/src/{file}")).unwrap();
         let offset = source.find(needle).unwrap();
-        let position = crate::util::offset_to_position(source, offset);
+        let position = crate::text::offset_to_position(source, offset);
         match find_definition_with_project(source, &uri, position, &documented_package())? {
             GotoDefinitionResponse::Scalar(location) => Some(location),
             other => panic!("expected a scalar location, got {other:?}"),
@@ -436,7 +436,7 @@ struct User {
         let uri = Url::parse("file:///pkg/src/chat.ids").unwrap();
         let source = "use package::api::v1::user::Profile\n";
         let offset = source.find("v1").unwrap();
-        let position = crate::util::offset_to_position(source, offset);
+        let position = crate::text::offset_to_position(source, offset);
         assert!(find_definition_with_project(source, &uri, position, &files).is_none());
     }
 
@@ -475,7 +475,7 @@ struct User {
         let source = "validator StringBounds for string {\n    min: u32\n    max: u32\n}\n\nstruct S {\n    @validators = [StringBounds(min=3, max=10)]\n    name: string\n}\n";
         let uri = Url::parse("file:///test.ids").unwrap();
         let offset = source.rfind("StringBounds").unwrap();
-        let position = crate::util::offset_to_position(source, offset);
+        let position = crate::text::offset_to_position(source, offset);
 
         let location = scalar(find_definition(source, &uri, position));
         assert_eq!(
@@ -489,7 +489,7 @@ struct User {
         let source = "error NotFound {\n    message = \"missing\"\n}\n\nprotocol P {\n    function f() ! NotFound;\n}\n";
         let uri = Url::parse("file:///test.ids").unwrap();
         let offset = source.rfind("NotFound").unwrap();
-        let position = crate::util::offset_to_position(source, offset);
+        let position = crate::text::offset_to_position(source, offset);
 
         let location = scalar(find_definition(source, &uri, position));
         assert_eq!(
@@ -506,7 +506,7 @@ struct User {
         // syntax elsewhere yet, so this just confirms the symbol itself is
         // now in the table at all (it used to be entirely absent).
         let offset = source.find("AAA").unwrap();
-        let position = crate::util::offset_to_position(source, offset);
+        let position = crate::text::offset_to_position(source, offset);
 
         let location = scalar(find_definition(source, &uri, position));
         assert_eq!(location.range.start.line, 0);
@@ -521,7 +521,7 @@ struct User {
         let source = "use std::validators::StringBounds\n\nstruct S {\n    @validators = [StringBounds(min=3, max=10)]\n    name: string\n}\n";
         let uri = Url::parse("file:///pkg/src/chat.ids").unwrap();
         let offset = source.rfind("StringBounds").unwrap();
-        let position = crate::util::offset_to_position(source, offset);
+        let position = crate::text::offset_to_position(source, offset);
 
         let location =
             match find_definition_with_project(source, &uri, position, &documented_package())
@@ -546,7 +546,7 @@ struct User {
         ));
         let uri = Url::parse("file:///pkg/src/chat.ids").unwrap();
         let offset = source.rfind(needle).unwrap();
-        let position = crate::util::offset_to_position(source, offset);
+        let position = crate::text::offset_to_position(source, offset);
         match find_definition_with_project(source, &uri, position, &files)? {
             GotoDefinitionResponse::Scalar(location) => Some(location),
             other => panic!("expected a scalar location, got {other:?}"),
