@@ -20,7 +20,7 @@ use crate::project::stdlib;
 use crate::project::symbols;
 use crate::project::symbols::Namespace;
 use crate::project::{Project, ProjectDoc};
-use crate::util::{code_only, in_comment_or_string, is_declaration_keyword, position_to_offset};
+use crate::text::{code_only, in_comment_or_string, is_declaration_keyword, position_to_offset};
 use comline_core::config_value::{self, ValueType};
 use comline_core::schema::idl::annotations::{self, AnnotationScope};
 use comline_core::schema::idl::vocabulary::{self, KeywordKind};

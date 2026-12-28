@@ -1,6 +1,6 @@
 // Symbol table building from AST
 
-use crate::util::{byte_range_to_lsp_range, clamped, code_only, follows_keyword, word_occurrences};
+use crate::text::{byte_range_to_lsp_range, clamped, code_only, follows_keyword, word_occurrences};
 use comline_core::schema::idl::grammar::{Declaration, Document, Field};
 use lsp_types::{Location, SymbolKind, Url};
 use std::collections::HashMap;
@@ -172,7 +172,7 @@ impl Default for SymbolTable {
 /// against - the same reason `name_in` locates a name within its
 /// declaration's span.
 pub fn namespace_at(source: &str, offset: usize) -> Namespace {
-    let Some((start, _)) = crate::util::word_range_at(source, offset) else {
+    let Some((start, _)) = crate::text::word_range_at(source, offset) else {
         return Namespace::Declaration;
     };
 

@@ -8,10 +8,10 @@ use serde_json::Value as Json;
 
 use super::codes::FIX_DECLARE_LANGUAGE;
 use super::shape::analyse;
+use crate::edits::file_edit;
 use crate::project::generation;
-use crate::util::{
-    byte_range_to_lsp_range, code_only, file_edit, matching_brace, position_to_offset,
-    word_occurrences,
+use crate::text::{
+    byte_range_to_lsp_range, code_only, matching_brace, position_to_offset, word_occurrences,
 };
 
 /// Code actions for `comline.toml`: the quick fixes the diagnostics carry

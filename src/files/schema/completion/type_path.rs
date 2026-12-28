@@ -25,7 +25,7 @@ use crate::project::names;
 use crate::project::source::ProjectSource;
 use crate::project::symbols;
 use crate::project::Project;
-use crate::util::{byte_range_to_lsp_range, segments_before, word_start};
+use crate::text::{byte_range_to_lsp_range, segments_before, word_start};
 
 /// The path written before the word being typed in a type position.
 #[derive(Debug, PartialEq)]

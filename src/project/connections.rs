@@ -37,7 +37,7 @@ use crate::project::source::{is_manifest, own_manifest, ProjectSource};
 use crate::project::symbols::Namespace;
 use crate::project::wire::package_wire;
 use crate::project::Project;
-use crate::util::{code_only, is_declaration_keyword};
+use crate::text::{code_only, is_declaration_keyword};
 
 /// The annotation's key, as core spells it.
 pub use comline_core::schema::idl::annotations::CONNECTION;

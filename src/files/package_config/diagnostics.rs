@@ -13,13 +13,13 @@ use comline_core::schema::ir::validation;
 use comline_core::settings::SettingsSpans;
 use lsp_types::{Diagnostic, DiagnosticSeverity};
 
-use crate::core_diagnostics::{from_core, generate_diagnostics};
+use crate::core_diagnostics::{comline_diagnostic, from_core, generate_diagnostics};
 use crate::parser;
 use crate::project::manifest::{self, DeclaredLanguage};
 use crate::project::names::Names;
 use crate::project::wire::{freeze_given_up, package_wire};
 use crate::project::{connections, generation};
-use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
+use crate::text::byte_range_to_lsp_range;
 
 /// What checking a `config.idp` takes from its dependencies, on disk.
 #[derive(Debug, Default)]

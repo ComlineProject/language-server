@@ -18,7 +18,8 @@ use lsp_types::{
 
 use super::acceptance::{unaccepted, unverified_in, Unverified, UNACCEPTED};
 use crate::core_diagnostics::fix_actions;
-use crate::util::{byte_range_to_lsp_range, file_edit};
+use crate::edits::file_edit;
+use crate::text::byte_range_to_lsp_range;
 
 /// Quick fixes for the diagnostics in `params`, of `text`, the `config.idp` at
 /// `uri` in `package_dir`.

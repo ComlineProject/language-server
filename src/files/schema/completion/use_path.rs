@@ -22,7 +22,7 @@ use crate::project::modules::{self, ChildModule, DeclKind, Declared};
 use crate::project::source::ProjectSource;
 use crate::project::stdlib;
 use crate::project::Project;
-use crate::util::{byte_range_to_lsp_range, code_only, is_identifier, is_partial_identifier};
+use crate::text::{byte_range_to_lsp_range, code_only, is_identifier, is_partial_identifier};
 
 /// How many lines up a `{ ... }` list is followed, looking for its `use`.
 const MAX_LIST_LINES: usize = 64;
@@ -376,7 +376,7 @@ mod tests {
     use lsp_types::Documentation;
     use crate::files::schema::completion::get_completions_with_project;
     use crate::project::source::SourceFile;
-    use crate::util::offset_to_position;
+    use crate::text::offset_to_position;
 
     fn path(
         segments: &[&str],

@@ -1,6 +1,6 @@
 //! A `format.idf` read word by word, for completion and hover: it needn't parse.
 
-use crate::util::{comments_and_strings, is_ident_char};
+use crate::text::{comments_and_strings, is_ident_char};
 
 /// A `key = value` as far as it's written, in a file that needn't parse.
 #[derive(Debug, Clone, PartialEq, Eq)]

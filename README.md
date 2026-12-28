@@ -320,9 +320,9 @@ src/
 ├── file_kind.rs         # Which kind of file one is, by its name
 ├── parser.rs            # Comline parser integration
 ├── core_diagnostics.rs  # Core's diagnostics as the editor shows them, and their fixes
+├── edits.rs             # What quick fixes and renames share
 ├── formatting.rs        # Formatting a schema or a `config.idp`
 ├── markup.rs            # What hovers and completions are made of
-├── util.rs              # Positions, comments and strings, identifiers
 ├── project/             # What a package means
 │   ├── view.rs          # Its files, parsed, and what a name in them refers to
 │   ├── names.rs         # What a type name names, by core's rule
@@ -332,6 +332,9 @@ src/
 │   ├── manifest.rs      # What `config.idp` says
 │   ├── components.rs    # The generators `comline component` installed
 │   └── ...
+├── text/                # What a file's text says by itself
+│   ├── positions.rs     # Byte offsets and the editor's positions
+│   └── scan.rs          # Comments and strings, braces, words and paths
 └── files/               # What the editor does with each kind of file, a folder each
     ├── comline_toml/    # `comline.toml`: diagnostics, completion, hover and fixes
     ├── format_config/   # `format.idf`: diagnostics, completion and hover

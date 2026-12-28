@@ -1,6 +1,7 @@
 // Code actions handler - provides quick fixes and refactorings
 
 use crate::core_diagnostics::fix_actions;
+use crate::edits::{file_edit, overlaps};
 use crate::files::schema::diagnostics::{
     DUPLICATE_BLOCK, DUPLICATE_DECLARATION, MESSAGE_NOT_INTERPOLATED, UNRESOLVED_IMPORT,
 };
@@ -10,7 +11,7 @@ use crate::project::imports::add_use_edit;
 use crate::project::source::ProjectSource;
 use crate::project::symbols::{Namespace, Symbol};
 use crate::project::Project;
-use crate::util::{byte_range_to_lsp_range, file_edit, overlaps, position_to_offset};
+use crate::text::{byte_range_to_lsp_range, position_to_offset};
 use comline_core::schema::ir::compiler::references::NOT_IN_SCOPE;
 use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, Command, Diagnostic,
@@ -556,7 +557,7 @@ mod tests {
             ),
             ("Short", "@validators = [Short()]\ntype Name = string\n"),
         ] {
-            let at = crate::util::byte_range_to_lsp_range(
+            let at = crate::text::byte_range_to_lsp_range(
                 source,
                 source.find(name).unwrap(),
                 source.find(name).unwrap(),
@@ -580,7 +581,7 @@ mod tests {
         // An enum's variant is no constant's name, whatever is called that.
         let source = "enum Kind {\n    First\n}\n\nstruct S {\n    kind: Kind = First\n}\n";
         let at = source.rfind("First").unwrap();
-        let at = crate::util::byte_range_to_lsp_range(source, at, at);
+        let at = crate::text::byte_range_to_lsp_range(source, at, at);
         let actions = get_code_actions_with_project(source, &uri, &params(&uri, at), &others);
         assert!(actions.is_empty(), "{actions:?}");
     }
@@ -846,8 +847,8 @@ mod duplicate_name_tests {
             .remove(0);
         assert_eq!(edit.new_text, "");
 
-        let start = crate::util::position_to_offset(THREE_TESTS, edit.range.start).unwrap();
-        let end = crate::util::position_to_offset(THREE_TESTS, edit.range.end).unwrap();
+        let start = crate::text::position_to_offset(THREE_TESTS, edit.range.start).unwrap();
+        let end = crate::text::position_to_offset(THREE_TESTS, edit.range.end).unwrap();
         let mut after = THREE_TESTS.to_string();
         after.replace_range(start..end, "");
         assert_eq!(
@@ -876,8 +877,8 @@ mod duplicate_name_tests {
             .unwrap()
             .remove(0);
 
-        let start = crate::util::position_to_offset(source, edit.range.start).unwrap();
-        let end = crate::util::position_to_offset(source, edit.range.end).unwrap();
+        let start = crate::text::position_to_offset(source, edit.range.start).unwrap();
+        let end = crate::text::position_to_offset(source, edit.range.end).unwrap();
         let mut after = source.to_string();
         after.replace_range(start..end, "");
         assert_eq!(after, "error Test {\n    message = \"b\"\n}\n");
@@ -1011,8 +1012,8 @@ mod own_schema_path_tests {
         edits.sort_by_key(|e| std::cmp::Reverse((e.range.start.line, e.range.start.character)));
         let mut out = source.to_string();
         for edit in edits {
-            let start = crate::util::position_to_offset(&out, edit.range.start).unwrap();
-            let end = crate::util::position_to_offset(&out, edit.range.end).unwrap();
+            let start = crate::text::position_to_offset(&out, edit.range.start).unwrap();
+            let end = crate::text::position_to_offset(&out, edit.range.end).unwrap();
             out.replace_range(start..end, &edit.new_text);
         }
         out
@@ -1193,8 +1194,8 @@ mod reference_tests {
         edits.sort_by_key(|e| std::cmp::Reverse((e.range.start.line, e.range.start.character)));
         let mut out = source.to_string();
         for edit in edits {
-            let start = crate::util::position_to_offset(&out, edit.range.start).unwrap();
-            let end = crate::util::position_to_offset(&out, edit.range.end).unwrap();
+            let start = crate::text::position_to_offset(&out, edit.range.start).unwrap();
+            let end = crate::text::position_to_offset(&out, edit.range.end).unwrap();
             out.replace_range(start..end, &edit.new_text);
         }
         out

@@ -3,14 +3,16 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::core_diagnostics::{from_core, lsp_severity, lsp_tags, with_fix, with_notes};
+use crate::core_diagnostics::{
+    comline_diagnostic, from_core, lsp_severity, lsp_tags, with_fix, with_notes,
+};
 use crate::project::generation;
 use crate::project::import_check::{self, UnresolvedImport, UnverifiedImport};
 use crate::project::names::Names;
 use crate::project::stdlib;
 use crate::project::wire::{freeze_given_up, package_wire};
 use crate::project::Project;
-use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
+use crate::text::byte_range_to_lsp_range;
 use comline_core::edition::{self, Edition};
 use comline_core::package::layout;
 use comline_core::schema::idl::grammar::Document;
@@ -1664,8 +1666,8 @@ mod duplicate_declaration_tests {
 
     /// The range `source` quotes for an LSP range.
     fn quoted<'a>(source: &'a str, range: &lsp_types::Range) -> &'a str {
-        let start = crate::util::position_to_offset(source, range.start).unwrap();
-        let end = crate::util::position_to_offset(source, range.end).unwrap();
+        let start = crate::text::position_to_offset(source, range.start).unwrap();
+        let end = crate::text::position_to_offset(source, range.end).unwrap();
         &source[start..end]
     }
 
@@ -2519,7 +2521,7 @@ mod bare_own_path_tests {
     use crate::core_diagnostics::FIX_DATA;
     use crate::project::source::SourceFile;
     use crate::test_support::{fix_of, project_diagnostics};
-    use crate::util::position_to_offset;
+    use crate::text::position_to_offset;
     use comline_core::schema::ir::compiler::import_resolver::BARE_OWN_SCHEMA_PATH;
     use lsp_types::{NumberOrString, TextEdit};
 
@@ -3337,7 +3339,7 @@ mod connection_set_tests {
         let at = text.find("reports").unwrap();
         assert_eq!(
             found[0].1,
-            crate::util::byte_range_to_lsp_range(&text, at, at + "reports".len()),
+            crate::text::byte_range_to_lsp_range(&text, at, at + "reports".len()),
             "on the entry's name"
         );
     }

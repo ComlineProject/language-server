@@ -35,12 +35,12 @@ use comline_core::schema::ir::package_wire::apply_package_wire;
 use comline_core::settings::{SettingsDict, SettingsSpans};
 use lsp_types::{Diagnostic, DiagnosticSeverity, SymbolKind};
 
-use crate::core_diagnostics::lsp_severity;
+use crate::core_diagnostics::{comline_diagnostic, lsp_severity};
 use crate::project::components::{self, Missing};
 use crate::project::manifest::DeclaredLanguage;
 use crate::project::symbols::Namespace;
 use crate::project::Project;
-use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
+use crate::text::byte_range_to_lsp_range;
 
 /// A use of a feature the declared language's generator refuses.
 pub const UNSUPPORTED_FEATURE: &str = "generation::unsupported-feature";

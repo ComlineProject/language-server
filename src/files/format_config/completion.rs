@@ -6,7 +6,7 @@ use lsp_types::{CompletionItem, CompletionItemKind, InsertTextFormat, Position};
 use super::keys::{describe, keys_in, Key, RULES};
 use super::outline::{is_word_char, outline, Next};
 use crate::markup::{markdown, trigger_suggest};
-use crate::util::{in_comment_or_string, position_to_offset};
+use crate::text::{in_comment_or_string, position_to_offset};
 
 /// Completion at `position`: keys that aren't set yet, the names a key takes,
 /// and in `rules` the constructs and their parts.

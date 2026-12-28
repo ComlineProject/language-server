@@ -6,7 +6,7 @@ use lsp_types::{CompletionItem, CompletionItemKind, InsertTextFormat, Position};
 use crate::markup::markdown;
 use crate::project::connections::{self, declared_table, in_table_key_position, protocol_list};
 use crate::project::source::ProjectSource;
-use crate::util::{in_comment_or_string, position_to_offset};
+use crate::text::{in_comment_or_string, position_to_offset};
 
 /// Completion of a new entry of `config.idp`'s `connections`: the sets
 /// protocols name that the table has no entry for.

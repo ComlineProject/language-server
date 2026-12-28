@@ -1,6 +1,6 @@
 use super::*;
     use crate::test_support::{hover_at, hover_text};
-    use crate::util::offset_to_position;
+    use crate::text::offset_to_position;
 
     /// The hover at byte `offset` of `source`.
     fn hover_on(source: &str, offset: usize) -> Option<Hover> {
@@ -870,7 +870,7 @@ protocol Chat {
     fn hover_in(file: &str, source: &str, needle: &str, shift: usize) -> Option<String> {
         let uri = Url::parse(&format!("file:///pkg/src/{file}")).unwrap();
         let offset = source.find(needle).unwrap() + shift;
-        let position = crate::util::offset_to_position(source, offset);
+        let position = crate::text::offset_to_position(source, offset);
         get_hover_info_with_project(source, &uri, position, &documented_package()).map(hover_text)
     }
 
@@ -1123,7 +1123,7 @@ protocol Chat {
         let manifest_uri = Url::parse("file:///config.idp").unwrap();
 
         let offset = source.find("allowed").unwrap();
-        let position = crate::util::offset_to_position(source, offset);
+        let position = crate::text::offset_to_position(source, offset);
 
         let hover = get_hover_info_with_project(
             source,
@@ -1161,7 +1161,7 @@ protocol Chat {
         let dep_manifest_uri = Url::parse("file:///shared/config.idp").unwrap();
 
         let offset = source.find("max_depth").unwrap();
-        let position = crate::util::offset_to_position(source, offset);
+        let position = crate::text::offset_to_position(source, offset);
 
         let other_files = [
             SourceFile::of_dependency(
@@ -1184,7 +1184,7 @@ protocol Chat {
         let source = "use std::validators::StringBounds\n\nstruct S {\n    @validators = [StringBounds(min=3, max=10)]\n    name: string\n}\n";
         let uri = Url::parse("file:///pkg/src/chat.ids").unwrap();
         let offset = source.rfind("StringBounds").unwrap();
-        let position = crate::util::offset_to_position(source, offset);
+        let position = crate::text::offset_to_position(source, offset);
 
         let hover = get_hover_info_with_project(source, &uri, position, &documented_package())
             .expect("hover should resolve");
@@ -1211,7 +1211,7 @@ protocol Chat {
     fn hover_over(source: &str, needle: &str) -> Option<String> {
         let uri = Url::parse("file:///pkg/src/chat.ids").unwrap();
         let offset = source.rfind(needle).unwrap();
-        let position = crate::util::offset_to_position(source, offset);
+        let position = crate::text::offset_to_position(source, offset);
         get_hover_info_with_project(source, &uri, position, &qualified_package()).map(hover_text)
     }
 
@@ -1291,7 +1291,7 @@ mod connection_sets {
             ),
         ];
         let offset = ops.find(needle).unwrap();
-        let position = crate::util::offset_to_position(ops, offset);
+        let position = crate::text::offset_to_position(ops, offset);
         get_hover_info_with_project(ops, &uri, position, &others).map(hover_text)
     }
 

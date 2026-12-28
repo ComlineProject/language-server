@@ -8,7 +8,7 @@ use lsp_types::{
     CompletionItem, Diagnostic, Hover, HoverContents, MarkedString, Position, TextEdit, Url,
 };
 
-use crate::util::{offset_to_position, position_to_offset};
+use crate::text::{offset_to_position, position_to_offset};
 
 /// The URI of the schema a test edits.
 pub fn test_uri() -> Url {
@@ -162,7 +162,7 @@ pub mod core_fixes {
     };
 
     use crate::core_diagnostics::fix_actions;
-    use crate::util::position_to_offset;
+    use crate::text::position_to_offset;
 
     pub fn fixes(uri: &Url, diagnostics: Vec<Diagnostic>) -> Vec<CodeAction> {
         let params = CodeActionParams {

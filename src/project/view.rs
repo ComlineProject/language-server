@@ -19,7 +19,7 @@ use crate::project::names::Names;
 use crate::project::parse_cache;
 use crate::project::source::{self, ProjectSource};
 use crate::project::symbols::{self, Namespace, Symbol, SymbolTable};
-use crate::util::{
+use crate::text::{
     byte_range_to_lsp_range, clamped, code_only, follows_keyword, path_at, word_occurrences,
 };
 

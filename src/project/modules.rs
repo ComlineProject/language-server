@@ -17,7 +17,7 @@ use lsp_types::Url;
 use crate::project::imports;
 use crate::project::names;
 use crate::project::{Project, ProjectDoc};
-use crate::util::{follows_keyword, in_comment_or_string, path_at};
+use crate::text::{follows_keyword, in_comment_or_string, path_at};
 
 /// What a path segment names.
 #[derive(Debug, Clone, PartialEq, Eq)]

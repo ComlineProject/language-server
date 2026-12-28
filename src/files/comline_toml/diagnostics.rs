@@ -20,10 +20,10 @@ use super::context::Context;
 use super::schema::is_wire_key;
 use super::shape::{analyse, package_entry, range, Analysis, Problem};
 use super::suggest::quoted_closest;
-use crate::core_diagnostics::lsp_severity;
+use crate::core_diagnostics::{comline_diagnostic, lsp_severity};
 use crate::project::components::{self, Missing};
 use crate::project::{generation, manifest};
-use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
+use crate::text::byte_range_to_lsp_range;
 
 /// Every diagnostic for `text`, a `comline.toml`, in `context`.
 pub fn diagnostics(text: &str, context: &Context) -> Vec<Diagnostic> {

@@ -16,10 +16,11 @@ use comline_core::package::config::edit;
 use comline_core::package::layout::SCHEMAS_DIR;
 use lsp_types::{Diagnostic, DiagnosticSeverity, Url};
 
+use crate::core_diagnostics::comline_diagnostic;
 use crate::files::package_config::acceptance;
 use crate::parser;
 use crate::project::manifest::{self, DeclaredLanguage};
-use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
+use crate::text::byte_range_to_lsp_range;
 
 
 /// The file every package's manifest is in.
