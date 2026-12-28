@@ -10,6 +10,11 @@ pub fn file_edit(uri: &Url, edits: Vec<TextEdit>) -> WorkspaceEdit {
     WorkspaceEdit::new(HashMap::from([(uri.clone(), edits)]))
 }
 
+/// Whether two ranges touch (an empty cursor range at either edge counts).
+pub fn overlaps(a: Range, b: Range) -> bool {
+    a.start <= b.end && b.start <= a.end
+}
+
 /// A diagnostic from this server: `range`, `severity`, `code` and `message`,
 /// sourced `comline`. Anything more is set on top with `..`.
 pub fn comline_diagnostic(

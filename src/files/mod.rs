@@ -2,7 +2,8 @@
 //! what's wrong in one, and what it completes, shows and fixes.
 //!
 //! None uses another's. What two of them need is about the package, in
-//! `analysis`, or about any text, in `util`.
+//! `analysis`, about what core says of a file, in `core_diagnostics`, or about
+//! any text, in `util`.
 //!
 //! [`FileKind`]: crate::file_kind::FileKind
 

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use comline_formatter::config::{idf, Config, ConfigError, Entry, Value, IDF_FILE, KDL_FILE};
 use lsp_types::{self as lsp, Diagnostic, DiagnosticSeverity};
 
-use crate::analysis::diagnostics::generate_diagnostics;
+use crate::core_diagnostics::generate_diagnostics;
 use crate::parser;
 use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
 
