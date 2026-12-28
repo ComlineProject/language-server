@@ -27,7 +27,7 @@ use comline_core::schema::ir::compiler::Compile;
 use comline_core::schema::ir::frozen::unit::{ConfigValue, FrozenUnit};
 use comline_core::schema::ir::frozen::unit_items;
 use comline_core::schema::ir::package_wire::PackageWire;
-use lsp_types::Diagnostic;
+use lsp_types::{Diagnostic, Hover, MarkedString};
 
 use crate::analysis::manifest::key_span;
 use crate::analysis::project::Project;
@@ -35,6 +35,7 @@ use crate::analysis::source::{is_manifest, own_manifest, ProjectSource};
 use crate::analysis::symbols::Namespace;
 use crate::analysis::wire::package_wire;
 use crate::core_diagnostics::from_core;
+use crate::markup::{code, hover};
 use crate::parser;
 use crate::util::{code_only, is_declaration_keyword};
 
@@ -367,6 +368,67 @@ pub fn wire_of(project: &Project) -> Option<PackageWire> {
         .config
         .as_deref()
         .map(|config| package_wire(project, config))
+}
+
+/// `` `A`, `B` `` for the protocols that name a set.
+pub(crate) fn protocol_list(members: &[String]) -> String {
+    members
+        .iter()
+        .map(|m| format!("`{m}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What a set is and what it runs on, as a hover shows it. `wire` is the
+/// package's `wire`, where the manifest could be read.
+pub fn set_hover(set: &Set, wire: Option<&PackageWire>) -> Hover {
+    let mut contents = vec![
+        code(format!("@connection = {}", set.name)),
+        MarkedString::from_markdown(format!(
+            "A set of protocols that runs on a connection of its own. Generated code names \
+             it `{}_connection` (`{}Connection`), with its own `Services`, `connect` and \
+             `serve`, and its Hello lists only its members.",
+            set.name,
+            pascal_case(&set.name)
+        )),
+    ];
+
+    let mut lines = vec![match set.members.as_slice() {
+        [] => "- **members:** none yet: no protocol names it".to_string(),
+        [one] => format!("- **members:** {}", protocol_list(&[one.clone()])),
+        many => format!(
+            "- **members:** {} ({} protocols)",
+            protocol_list(many),
+            many.len()
+        ),
+    }];
+    if let Some(wire) = wire {
+        let effective = effective(set, wire);
+        let whose = |own: bool| {
+            if own {
+                "the set's own, in `connections`"
+            } else {
+                "the package's"
+            }
+        };
+        if let Some(format) = &effective.format {
+            lines.push(format!(
+                "- **format:** `{format}` (the set's own, in `connections`)"
+            ));
+        }
+        lines.push(format!(
+            "- **envelope:** `{}` ({})",
+            effective.envelope,
+            whose(effective.envelope_own)
+        ));
+        lines.push(format!(
+            "- **handshake:** `{}` ({})",
+            effective.handshake,
+            whose(effective.handshake_own)
+        ));
+    }
+    contents.push(MarkedString::from_markdown(lines.join("\n")));
+    hover(contents)
 }
 
 /// `snake_case` as `PascalCase`, as generated code writes a set's type:

@@ -6,7 +6,7 @@ use lsp_types::{CompletionItem, CompletionItemKind, InsertTextFormat, Position};
 use super::context::{describe_wire_entry, Context, KnownWireEntry};
 use super::schema;
 use crate::analysis::components;
-use crate::handlers::markdown;
+use crate::markup::markdown;
 use crate::util::position_to_offset;
 
 /// The table the line at `line` is in, as a schema path, from the nearest

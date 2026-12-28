@@ -420,7 +420,7 @@ pub fn extend(
         }) => vec![MarkedString::from_markdown(markup.value)],
     };
     parts.push(summary);
-    Some(super::hover(parts))
+    Some(crate::markup::hover(parts))
 }
 
 /// The package directory a schema file at `uri` belongs to: the parent of
@@ -606,7 +606,7 @@ mod tests {
         let offset = at("handshake", 0);
         let line = SCHEMA[..offset].matches('\n').count() as u32;
         let character = (offset - SCHEMA[..offset].rfind('\n').map(|i| i + 1).unwrap_or(0)) as u32;
-        let before = super::super::hover(vec![MarkedString::from_markdown("`@handshake`".into())]);
+        let before = crate::markup::hover(vec![MarkedString::from_markdown("`@handshake`".into())]);
         let Some(Hover {
             contents: HoverContents::Array(parts),
             ..

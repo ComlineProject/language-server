@@ -18,7 +18,7 @@ use lsp_types::{CompletionItem, CompletionItemKind, InsertTextFormat};
 use comline_core::schema::idl::vocabulary;
 
 use super::{tokenize_prefix, Tok};
-use crate::handlers::trigger_suggest;
+use crate::markup::trigger_suggest;
 
 /// Where in a validator's body the cursor is.
 #[derive(Debug, PartialEq)]

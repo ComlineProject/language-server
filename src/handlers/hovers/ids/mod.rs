@@ -11,7 +11,7 @@ use crate::analysis::project::Project;
 use crate::analysis::source::ProjectSource;
 use crate::analysis::symbols::Symbol;
 use crate::handlers::annotation_hover::AnnotationHover;
-use crate::handlers::{code, hover, recognized_keys};
+use crate::markup::{code, hover, recognized_keys};
 use crate::util::{byte_range_to_lsp_range, in_comment_or_string, position_to_offset, word_range_at};
 
 use comline_core::package::config::ir::frozen::wire_format;

@@ -85,7 +85,7 @@ impl AnnotationHover {
             contents.push(MarkedString::from_markdown(block.join("\n")));
         }
 
-        super::hover(contents)
+        crate::markup::hover(contents)
     }
 }
 

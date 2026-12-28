@@ -21,7 +21,7 @@ use crate::analysis::modules::{self, ChildModule, DeclKind, Declared};
 use crate::analysis::project::Project;
 use crate::analysis::source::ProjectSource;
 use crate::analysis::stdlib;
-use crate::handlers::{markdown, trigger_suggest};
+use crate::markup::{markdown, trigger_suggest};
 use crate::util::{byte_range_to_lsp_range, code_only, is_identifier, is_partial_identifier};
 
 /// How many lines up a `{ ... }` list is followed, looking for its `use`.
