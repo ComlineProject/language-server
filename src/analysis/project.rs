@@ -14,9 +14,10 @@ use lsp_types::{Location, SymbolKind, Url};
 
 use crate::analysis::import_check;
 use crate::analysis::imports::{self, ResolvedUse};
+use crate::analysis::manifest::{self, DeclaredDependency};
 use crate::analysis::names::Names;
 use crate::analysis::parse_cache;
-use crate::analysis::source::{self, DeclaredDependency, ProjectSource};
+use crate::analysis::source::{self, ProjectSource};
 use crate::analysis::symbols::{self, Namespace, Symbol, SymbolTable};
 use crate::util::{
     byte_range_to_lsp_range, clamped, code_only, follows_keyword, path_at, word_occurrences,
@@ -52,7 +53,7 @@ pub struct Project<'a> {
     /// empty without a manifest that parses.
     pub name: String,
     /// The languages that `config.idp` declares (`code_generation.languages`).
-    pub languages: Vec<source::DeclaredLanguage>,
+    pub languages: Vec<manifest::DeclaredLanguage>,
     /// What that `config.idp` declares.
     pub dependencies: Vec<DeclaredDependency>,
     /// The docs of each dependency's package (std included), by the name it's
@@ -189,22 +190,22 @@ impl<'a> Project<'a> {
                     Some(name) => {
                         project
                             .wire_entries
-                            .extend(source::declared_wire_entries(input.text));
-                        let frozen = source::frozen_config(
+                            .extend(manifest::declared_wire_entries(input.text));
+                        let frozen = manifest::frozen_config(
                             input.text,
                             source::disk_path(input.uri).as_deref(),
                         );
                         dependency_manifests.push((
                             name.to_string(),
                             frozen.complete,
-                            !source::declared_dependencies(input.text).is_empty(),
+                            !manifest::declared_dependencies(input.text).is_empty(),
                         ));
                         if let Some(units) = frozen.units {
                             project.dependency_configs.push((name.to_string(), units));
                         }
                         project
                             .dependency_settings
-                            .insert(name.to_string(), source::declared_settings(input.text));
+                            .insert(name.to_string(), manifest::declared_settings(input.text));
                         if let Some(docs) = module_docs(input.text) {
                             project.package_docs.insert(name.to_string(), docs);
                         }
@@ -216,19 +217,19 @@ impl<'a> Project<'a> {
                             .unwrap_or_default();
                         project
                             .wire_entries
-                            .extend(source::declared_wire_entries(input.text));
-                        project.dependencies = source::declared_dependencies(input.text);
-                        project.languages = source::declared_languages(input.text);
-                        project.edition = source::declared_edition(input.text);
+                            .extend(manifest::declared_wire_entries(input.text));
+                        project.dependencies = manifest::declared_dependencies(input.text);
+                        project.languages = manifest::declared_languages(input.text);
+                        project.edition = manifest::declared_edition(input.text);
                         project.connections =
                             crate::analysis::connections::declared_table(input.text);
-                        let frozen = source::frozen_config(
+                        let frozen = manifest::frozen_config(
                             input.text,
                             source::disk_path(input.uri).as_deref(),
                         );
                         own_frozen = frozen.complete && frozen.units.is_some();
                         project.config = frozen.units;
-                        match source::manifest_settings(input.text, &inputs) {
+                        match manifest::manifest_settings(input.text, &inputs) {
                             Ok(settings) => project.settings = settings,
                             Err(message) => project.settings_error = Some(message),
                         }

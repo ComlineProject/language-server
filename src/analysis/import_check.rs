@@ -27,7 +27,7 @@ use lsp_types::SymbolKind;
 use crate::analysis::imports::ResolvedUse;
 use crate::analysis::names::{self, Names};
 use crate::analysis::project::{Project, ProjectDoc};
-use crate::analysis::source::DependencyKind;
+use crate::analysis::manifest::DependencyKind;
 use crate::analysis::stdlib;
 use crate::analysis::symbols::Namespace;
 use crate::util::{clamped, follows_keyword, word_occurrences};

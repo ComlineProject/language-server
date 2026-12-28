@@ -38,7 +38,7 @@ use lsp_types::{Diagnostic, DiagnosticSeverity, SymbolKind};
 use crate::analysis::components::{self, Missing};
 use crate::analysis::diagnostics::lsp_severity;
 use crate::analysis::project::Project;
-use crate::analysis::source::DeclaredLanguage;
+use crate::analysis::manifest::DeclaredLanguage;
 use crate::analysis::symbols::Namespace;
 use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
 
@@ -712,15 +712,15 @@ mod tests {
         let manifest = format!(
             "congregation app\nspecification_version = 1\n\ncode_generation = {{\n    languages = {{\n{languages}    }}\n}}\n{rest}"
         );
-        let languages = crate::analysis::source::declared_languages(&manifest);
-        let settings = crate::analysis::source::declared_settings(&manifest);
+        let languages = crate::analysis::manifest::declared_languages(&manifest);
+        let settings = crate::analysis::manifest::declared_settings(&manifest);
         let dependencies: Vec<_> = dependencies
             .iter()
             .map(|(name, target)| {
                 let (language, version) = target.split_once('#').unwrap();
                 (
                     name.to_string(),
-                    crate::analysis::source::DeclaredLanguage {
+                    crate::analysis::manifest::DeclaredLanguage {
                         language: language.into(),
                         version: version.into(),
                     },

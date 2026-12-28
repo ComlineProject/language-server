@@ -4,10 +4,11 @@
 mod tests;
 
 use crate::analysis::connections;
+use crate::analysis::manifest;
 use crate::analysis::modules::{self, Module};
 use crate::analysis::names::Names;
 use crate::analysis::project::Project;
-use crate::analysis::source::{self, ProjectSource};
+use crate::analysis::source::ProjectSource;
 use crate::analysis::symbols::Symbol;
 use crate::handlers::annotation_hover::AnnotationHover;
 use crate::handlers::{code, hover, recognized_keys};
@@ -669,7 +670,7 @@ fn create_settings_entry_hover<S: ProjectSource>(
         ));
     }
 
-    let package_settings = source::package_settings(other_files);
+    let package_settings = manifest::package_settings(other_files);
     let schema_units = IncrementalInterpreter::from_declarations(document.0.clone());
     let schema = schema_settings(&schema_units);
     let schema_effective = effective_schema_settings(&package_settings, &schema);

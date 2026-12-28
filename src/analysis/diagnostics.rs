@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::analysis::generation;
 use crate::analysis::import_check::{self, UnresolvedImport, UnverifiedImport};
+use crate::analysis::manifest;
 use crate::analysis::names::Names;
 use crate::analysis::project::Project;
-use crate::analysis::source;
 use crate::analysis::stdlib;
 use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
 use comline_core::diagnostics::{Fix, Severity};
@@ -727,7 +727,7 @@ pub fn package_unverified_diagnostics(names: &Names, manifest: &str) -> Vec<Diag
             found.extend(raised);
         }
     }
-    let at = source::key_span(manifest, "unverified");
+    let at = manifest::key_span(manifest, "unverified");
     found
         .into_iter()
         .map(|error| from_core(manifest, &error.with_span(at)))
@@ -2423,7 +2423,7 @@ mod edition_tests {
         assert_eq!(Project::new(files.iter()).edition, Edition::E1);
         // None named, or none known: the newest, as core reads it.
         assert_eq!(
-            crate::analysis::source::declared_edition("congregation app\n"),
+            crate::analysis::manifest::declared_edition("congregation app\n"),
             Edition::LATEST
         );
     }

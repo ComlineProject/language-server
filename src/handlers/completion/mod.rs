@@ -1186,7 +1186,7 @@ fn effective_settings<S: ProjectSource>(
     use comline_core::schema::ir::compiler::Compile;
     use comline_core::settings::effective::{effective_schema_settings, schema_settings};
 
-    let package = crate::analysis::source::package_settings(other_files);
+    let package = crate::analysis::manifest::package_settings(other_files);
 
     // The half-typed annotation the cursor is on does not parse, and a
     // document with one parse error is no document at all - so asking

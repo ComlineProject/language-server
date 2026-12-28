@@ -35,7 +35,8 @@ use toml_edit::{ImDocument, Item, TableLike, Value};
 use crate::analysis::diagnostics::lsp_severity;
 use crate::analysis::components::{self, Missing, Unusable};
 use crate::analysis::generation;
-use crate::analysis::source::{self, DeclaredLanguage, ProjectSource};
+use crate::analysis::manifest::{self, DeclaredLanguage};
+use crate::analysis::source::{self, ProjectSource};
 use crate::file_kind::FileKind;
 use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
 
@@ -125,7 +126,7 @@ pub struct Context {
     pub wire_entries: Vec<KnownWireEntry>,
     /// The package's own and its dependencies' wire entry declarations,
     /// frozen with the facts their profiles state where the profile can be
-    /// read (`source::declared_wire_units`).
+    /// read (`manifest::declared_wire_units`).
     pub declared: Vec<ConfigUnit>,
     /// The wire entries the package's schemas use, canonical. `None` when they
     /// can't all be read (a schema mid-edit): then nothing is called unmapped.
@@ -152,7 +153,7 @@ impl Context {
             base_dir,
             ..Default::default()
         };
-        let mut wire = source::DeclaredWire::default();
+        let mut wire = manifest::DeclaredWire::default();
         let mut config = Vec::new();
         let mut schemas = Vec::new();
         let mut complete = true;
@@ -169,9 +170,9 @@ impl Context {
                     }
                 } else {
                     context.has_manifest = true;
-                    context.languages = source::declared_languages(text);
-                    wire = source::declared_wire(text);
-                    config = source::declared_config(text).unwrap_or_default();
+                    context.languages = manifest::declared_languages(text);
+                    wire = manifest::declared_wire(text);
+                    config = manifest::declared_config(text).unwrap_or_default();
                 }
                 // Profiles are read from beside the manifest, on disk; in
                 // a browser there's none, and declarations state nothing.
@@ -181,11 +182,11 @@ impl Context {
                 let path: Option<PathBuf> = None;
                 context
                     .declared
-                    .extend(source::declared_wire_units(text, path.as_deref()));
+                    .extend(manifest::declared_wire_units(text, path.as_deref()));
                 context
                     .wire_entries
                     .extend(
-                        source::declared_wire_details(text)
+                        manifest::declared_wire_details(text)
                             .into_iter()
                             .map(|e| KnownWireEntry {
                                 name: e.name,
@@ -1243,7 +1244,7 @@ fn semantic(analysis: &mut Analysis, context: &Context, read: Option<&ComlineTom
         let declared_units: Vec<ConfigUnit> = context
             .wire_entries
             .iter()
-            .map(|e| source::bare_wire_entry(e.name.clone(), e.kind, e.map.clone()))
+            .map(|e| manifest::bare_wire_entry(e.name.clone(), e.kind, e.map.clone()))
             .collect();
         let overrides = |target: Option<usize>| {
             analysis

@@ -5,6 +5,7 @@ pub mod format_config;
 pub mod generation;
 pub mod import_check;
 pub mod imports;
+pub mod manifest;
 pub mod modules;
 pub mod names;
 pub mod parse_cache;
