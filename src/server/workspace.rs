@@ -19,7 +19,7 @@ use comline_core::package::layout;
 use dashmap::DashMap;
 use lsp_types::Url;
 
-use crate::dependencies::{self, IndexedDependency};
+use crate::server::dependencies::{self, IndexedDependency};
 
 /// Directories never worth descending into: build output, dependency
 /// caches, VCS metadata (hidden directories are skipped too).

@@ -313,10 +313,11 @@ struct Request {
 src/
 ├── main.rs              # The comline-lsp binary
 ├── lib.rs               # What builds for the server, and what for the browser too
-├── backend.rs           # LSP protocol implementation
-├── document.rs          # The open documents
-├── workspace.rs         # Every schema in the workspace folders, open or not
-├── dependencies.rs      # A package's dependencies, as found on disk
+├── server/              # The language server itself, left out for the browser
+│   ├── backend.rs       # LSP protocol implementation
+│   ├── document.rs      # The open documents
+│   ├── workspace.rs     # Every schema in the workspace folders, open or not
+│   └── dependencies.rs  # A package's dependencies, as found on disk
 ├── file_kind.rs         # Which kind of file one is, by its name
 ├── parser.rs            # Comline parser integration
 ├── core_diagnostics.rs  # Core's diagnostics as the editor shows them, and their fixes

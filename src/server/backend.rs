@@ -5,8 +5,6 @@ use std::sync::{Arc, RwLock};
 
 //
 use crate::core_diagnostics;
-use crate::dependencies;
-use crate::document::{Document, DocumentStore};
 use crate::file_kind::FileKind;
 use crate::files::package_config::{self, DependencyCheck};
 use crate::files::{comline_toml, format_config, schema};
@@ -16,7 +14,9 @@ use crate::project::names::Names;
 use crate::project::source::{self, SourceFile};
 use crate::project::stdlib;
 use crate::project::Project;
-use crate::workspace::{self, WorkspaceIndex};
+use crate::server::dependencies;
+use crate::server::document::{Document, DocumentStore};
+use crate::server::workspace::{self, WorkspaceIndex};
 
 //
 use comline_core::package::layout::SCHEMAS_DIR;

@@ -1,7 +1,7 @@
 //! The `comline-lsp` binary — a `tower-lsp` stdio server over the analysis
 //! library. Built only with the `server` feature (see Cargo.toml).
 
-use comline_language_server::backend::Backend;
+use comline_language_server::server::backend::Backend;
 use comline_language_server::version;
 use tower_lsp::{LspService, Server};
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};

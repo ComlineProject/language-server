@@ -856,7 +856,7 @@ mod tests {
         // The dependency file arriving BEFORE the local manifest in the
         // input iterator must still resolve - `build` materializes inputs
         // up front specifically so this doesn't depend on caller ordering
-        // (unlike backend.rs's real package_view, which happens to push
+        // (unlike the server's real package_view, which happens to push
         // local files first today).
         use comline_core::settings::value::SettingsValue;
 
