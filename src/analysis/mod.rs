@@ -7,7 +7,6 @@ pub mod imports;
 pub mod manifest;
 pub mod modules;
 pub mod names;
-pub mod package_config;
 pub mod parse_cache;
 pub mod project;
 pub mod source;

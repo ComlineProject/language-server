@@ -317,7 +317,6 @@ src/
 ├── document.rs          # The open documents
 ├── workspace.rs         # Every schema in the workspace folders, open or not
 ├── dependencies.rs      # A package's dependencies, as found on disk
-├── acceptance.rs        # Accepting a dependency's `@unverified` protocols
 ├── file_kind.rs         # Which kind of file one is, by its name
 ├── parser.rs            # Comline parser integration
 ├── util.rs              # Positions, comments and strings, identifiers
@@ -328,12 +327,12 @@ src/
 │   ├── diagnostics.rs   # Everything reported in a schema
 │   ├── source.rs        # What's known of each file, a dependency's too
 │   ├── manifest.rs      # What `config.idp` says
-│   ├── package_config.rs # What's wrong in a `config.idp`
 │   ├── components.rs    # The generators `comline component` installed
 │   └── ...
 ├── files/               # A folder for each kind of file, moving here one by one
 │   ├── comline_toml/    # `comline.toml`: diagnostics, completion, hover and fixes
-│   └── format_config/   # `format.idf`: diagnostics, completion and hover
+│   ├── format_config/   # `format.idf`: diagnostics, completion and hover
+│   └── package_config/  # `config.idp`: diagnostics, completion, hover and fixes
 └── handlers/            # LSP features of the others, a file or folder each
     ├── completion/
     ├── hovers/

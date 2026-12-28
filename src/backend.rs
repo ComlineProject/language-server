@@ -6,13 +6,13 @@ use std::sync::{Arc, RwLock};
 //
 use crate::analysis::imports::namespace_of;
 use crate::analysis::names::Names;
-use crate::analysis::package_config::{self, DependencyCheck};
 use crate::analysis::project::Project;
 use crate::analysis::source::{self, SourceFile};
 use crate::analysis::{diagnostics, stdlib};
 use crate::dependencies;
 use crate::document::{Document, DocumentStore};
 use crate::file_kind::FileKind;
+use crate::files::package_config::{self, DependencyCheck};
 use crate::files::{comline_toml, format_config};
 use crate::handlers;
 use crate::parser;
@@ -549,17 +549,12 @@ impl LanguageServer for Backend {
                 )
             }
             // `None` (the cursor isn't inside a `settings` block, or on a
-            // language) falls through to VS Code's own idpSchema.ts-backed
-            // client provider - an independent registration, merged by VS Code
-            // with whatever the server returns, not middleware.
+            // language or a set of connections) falls through to VS Code's own
+            // idpSchema.ts-backed client provider - an independent
+            // registration, merged by VS Code with whatever the server
+            // returns, not middleware.
             FileKind::PackageConfig => {
-                handlers::hovers::idp::get_idp_hover_info(&document.text, position)
-                    // A set's entry in `connections`: what the package's
-                    // protocols say of it, which only the server can.
-                    .or_else(|| {
-                        let view = self.view_of(&uri);
-                        handlers::connections::idp_hover(&document.text, position, &view)
-                    })
+                package_config::hover(&document.text, position, || self.view_of(&uri))
             }
             FileKind::ComlineToml => {
                 let context = self.comline_toml_context(&uri);
@@ -588,11 +583,9 @@ impl LanguageServer for Backend {
             ),
             // Handled client-side (see idpSchema.ts), but for the sets the
             // package's protocols name that `connections` has no entry for.
-            FileKind::PackageConfig => handlers::connections::idp_completion(
-                &document.text,
-                position,
-                &self.view_of(&uri),
-            ),
+            FileKind::PackageConfig => {
+                package_config::completion(&document.text, position, &self.view_of(&uri))
+            }
             FileKind::ComlineToml => {
                 let context = self.comline_toml_context(&uri);
                 comline_toml::completion(&document.text, position, &context)
@@ -777,10 +770,7 @@ impl LanguageServer for Backend {
                 let Some(package_dir) = file_dir(&uri) else {
                     return Ok(None);
                 };
-                let mut actions =
-                    crate::acceptance::code_actions(&package_dir, &uri, &document.text, &params);
-                actions.extend(handlers::code_actions::fix_actions(&uri, &params));
-                actions
+                package_config::code_actions(&document.text, &uri, &params, &package_dir)
             }
             FileKind::ComlineToml => {
                 let manifest = self

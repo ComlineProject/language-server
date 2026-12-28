@@ -8,3 +8,4 @@
 
 pub mod comline_toml;
 pub mod format_config;
+pub mod package_config;

@@ -16,8 +16,8 @@ use comline_core::package::config::edit;
 use comline_core::package::layout::SCHEMAS_DIR;
 use lsp_types::{Diagnostic, DiagnosticSeverity, Url};
 
-use crate::acceptance;
 use crate::analysis::manifest::{self, DeclaredLanguage};
+use crate::files::package_config::acceptance;
 use crate::parser;
 use crate::util::{byte_range_to_lsp_range, comline_diagnostic};
 
@@ -403,7 +403,7 @@ mod tests {
             work_done_progress_params: Default::default(),
             partial_result_params: Default::default(),
         };
-        let actions = acceptance::code_actions(&app, &uri, manifest, &params);
+        let actions = crate::files::package_config::code_actions(manifest, &uri, &params, &app);
         let [CodeActionOrCommand::CodeAction(action)] = actions.as_slice() else {
             panic!("{actions:?}")
         };

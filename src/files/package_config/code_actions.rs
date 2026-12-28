@@ -1,143 +1,42 @@
-//! A dependency's `@unverified` protocols, as `config.idp` sees them.
+//! Quick fixes in a `config.idp`: those core's diagnostics carry, and accepting
+//! what a dependency's `@unverified` protocols give up, which writes the
+//! `accept_unverified` line `comline deps accept` would.
 //!
-//! `comline package check` refuses a dependency whose `@unverified` protocols the
-//! consumer hasn't accepted, for exactly the guarantees they give up. The
-//! editor says so on the dependency's entry, and offers a quick fix that
-//! writes the `accept_unverified` line `comline deps accept` would.
-//!
-//! What a protocol gives up is worked out by core, so the dependency is
-//! compiled as its own package (its own settings and default handshake),
-//! with its own dependencies resolved from disk only: nothing is fetched,
-//! and nothing in a cache is changed. A dependency that doesn't compile that
-//! way (one of its own git dependencies isn't fetched yet, say) gets no
-//! diagnostic here, and `comline package check` still has the final say.
-//!
-//! The fix is never marked preferred: accepting is a choice the consumer
-//! writes down, so it shouldn't be applied by a "fix all".
+//! Accepting is never marked preferred: it's a choice the consumer writes
+//! down, so it shouldn't be applied by a "fix all".
 
-use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
-
-use crate::util::{byte_range_to_lsp_range, comline_diagnostic, file_edit};
 
 use comline_core::package::config::dependency::DependencyConfig;
 use comline_core::package::config::edit::with_acceptance;
-use comline_core::schema::ir::frozen::unit::Guarantee;
 use comline_core::schema::ir::unverified;
 use comline_core::schema::ir::unverified::pin::Acceptance;
 use lsp_types::{
-    CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, Diagnostic,
-    DiagnosticSeverity, NumberOrString, TextEdit, Url,
+    CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, Diagnostic, NumberOrString,
+    TextEdit, Url,
 };
-use serde_json::json;
 
+use super::acceptance::{unaccepted, unverified_in, Unverified, UNACCEPTED};
+use crate::handlers::code_actions::fix_actions;
+use crate::util::{byte_range_to_lsp_range, file_edit};
 
-/// The diagnostic code on a dependency entry with an unaccepted protocol.
-pub const UNACCEPTED: &str = "dependency::unaccepted_unverified";
-
-/// One `@unverified` protocol in a dependency, as its own compile froze it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Unverified {
-    pub protocol: String,
-    pub set: Vec<Guarantee>,
-    pub reason: Option<String>,
-}
-
-/// Every `@unverified` protocol in the package at `dir`. Empty when it
-/// doesn't compile on its own.
-pub fn unverified_in(dir: &Path) -> Vec<Unverified> {
-    let compiled = panic::catch_unwind(AssertUnwindSafe(|| {
-        comline_core::package::build::compile_package_without_fetching(dir)
-    }));
-    let Ok(Ok(context)) = compiled else {
-        return vec![];
-    };
-    let mut found = Vec::new();
-    for schema in &context.schema_contexts {
-        let schema = schema.borrow();
-        let frozen = schema.frozen_schema.borrow();
-        let Some(units) = frozen.as_ref() else {
-            continue;
-        };
-        for (protocol, set, reason) in unverified::protocols(units) {
-            found.push(Unverified {
-                protocol: protocol.to_string(),
-                set: set.to_vec(),
-                reason,
-            });
-        }
-    }
-    found
-}
-
-/// The protocols in `found` that `dependency` hasn't accepted for exactly
-/// what they give up - the ones `comline package check` refuses. An entry written as
-/// pins to chains is judged against the chains of a build, which the editor
-/// doesn't have: it says nothing of one.
-pub fn unaccepted(dependency: &DependencyConfig, found: Vec<Unverified>) -> Vec<Unverified> {
-    found
-        .into_iter()
-        .filter(|u| match dependency.accept_unverified.get(&u.protocol) {
-            Some(Acceptance::Set(set)) => *set != u.set,
-            Some(Acceptance::Pinned(_)) => false,
-            None => true,
-        })
-        .collect()
-}
-
-/// One error per unaccepted protocol, on the dependency's entry (`range`, in
-/// `manifest`'s bytes).
-pub fn diagnostics(
-    manifest: &str,
-    range: (usize, usize),
-    dependency: &DependencyConfig,
-    unaccepted: &[Unverified],
-) -> Vec<Diagnostic> {
-    unaccepted
-        .iter()
-        .map(|u| {
-            let given_up = unverified::describe(&u.set);
-            let reason = u
-                .reason
-                .as_deref()
-                .map(|r| format!(": {r}"))
-                .unwrap_or_default();
-            let what = match dependency.accept_unverified.get(&u.protocol) {
-                None => format!(
-                    "protocol `{}` is unverified, giving up {given_up}{reason}",
-                    u.protocol
-                ),
-                Some(Acceptance::Set(old)) => format!(
-                    "protocol `{}` now gives up {given_up}{reason}; it was accepted for {}",
-                    u.protocol,
-                    if old.is_empty() {
-                        "nothing".to_string()
-                    } else {
-                        unverified::describe(old)
-                    }
-                ),
-                Some(Acceptance::Pinned(_)) => format!(
-                    "protocol `{}` gives up {given_up}{reason}; it is accepted by pinned chains",
-                    u.protocol
-                ),
-            };
-            Diagnostic {
-                data: Some(json!({ "dependency": dependency.name, "protocol": u.protocol })),
-                ..comline_diagnostic(
-                    byte_range_to_lsp_range(manifest, range.0, range.1),
-                    DiagnosticSeverity::ERROR,
-                    Some(UNACCEPTED),
-                    format!("{what} — `comline package check` refuses it until it's accepted"),
-                )
-            }
-        })
-        .collect()
+/// Quick fixes for the diagnostics in `params`, of `text`, the `config.idp` at
+/// `uri` in `package_dir`.
+pub fn code_actions(
+    text: &str,
+    uri: &Url,
+    params: &CodeActionParams,
+    package_dir: &Path,
+) -> Vec<CodeActionOrCommand> {
+    let mut actions = acceptances(package_dir, uri, text, params);
+    actions.extend(fix_actions(uri, params));
+    actions
 }
 
 /// Quick fixes for the [`UNACCEPTED`] diagnostics in `params`: accept the
 /// one protocol, and, when the dependency has more than one unaccepted,
 /// accept them all.
-pub fn code_actions(
+fn acceptances(
     package_dir: &Path,
     uri: &Url,
     manifest: &str,
@@ -236,10 +135,13 @@ fn edit_between(before: &str, after: &str) -> TextEdit {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use comline_core::schema::ir::frozen::unit::Guarantee;
+    use lsp_types::Position;
+
     use super::*;
     use crate::test_support::apply_edit;
-    use lsp_types::Position;
-    use std::collections::BTreeMap;
 
     const HEAD: &str = "congregation app\nspecification_version = 1\n";
 

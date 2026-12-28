@@ -8,7 +8,8 @@
 //!
 //! The `server` feature (on by default) adds `document` (the doc store),
 //! `workspace` (the index of every package schema on disk) and `backend`
-//! (the `tower-lsp` `LanguageServer` impl behind the `comline-lsp` binary).
+//! (the `tower-lsp` `LanguageServer` impl behind the `comline-lsp` binary), and
+//! in `files::package_config` the parts that compile a dependency.
 
 pub mod file_kind;
 pub mod files;
@@ -22,8 +23,6 @@ pub mod handlers;
 #[cfg(test)]
 mod test_support;
 
-#[cfg(feature = "server")]
-pub mod acceptance;
 #[cfg(feature = "server")]
 pub mod backend;
 #[cfg(feature = "server")]

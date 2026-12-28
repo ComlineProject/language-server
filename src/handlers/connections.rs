@@ -1,31 +1,23 @@
 //! Hover and completion for named connection sets (core#300): the set names
-//! of `@connection = admin` / `[admin, public]` in a schema, and the entries
-//! of `config.idp`'s `connections` table.
+//! of `@connection = admin` / `[admin, public]` in a schema, and what the
+//! entries of `config.idp`'s `connections` table (`files::package_config`) show
+//! of them too.
 //!
 //! A set is declared by being named, so there is no declaration to go to: what
 //! a hover shows is what the package says of it - the protocols that name it,
 //! and the wire it runs on - read from source (the frozen IR holds set
 //! membership only from IR format 4, core#319).
-//!
-//! `config.idp` is otherwise the client's (`idpSchema.ts`, generated from
-//! core's keys): a hover or a completion here answers only where the client
-//! can't, which is what depends on the package's schemas.
 
 use comline_core::schema::ir::package_wire::PackageWire;
-use lsp_types::{
-    CompletionItem, CompletionItemKind, Hover, InsertTextFormat, MarkedString, Position,
-};
+use lsp_types::{CompletionItem, CompletionItemKind, Hover, MarkedString};
 
-use crate::analysis::connections::{
-    self, declared_table, effective, in_table_key_position, pascal_case, Set,
-};
+use crate::analysis::connections::{self, effective, pascal_case, Set};
 use crate::analysis::project::Project;
 use crate::analysis::source::ProjectSource;
 use crate::handlers::{code, hover, markdown};
-use crate::util::{in_comment_or_string, position_to_offset};
 
 /// `` `A`, `B` `` for the protocols that name a set.
-fn protocol_list(members: &[String]) -> String {
+pub(crate) fn protocol_list(members: &[String]) -> String {
     members
         .iter()
         .map(|m| format!("`{m}`"))
@@ -149,101 +141,11 @@ pub fn set_names(sets: &[Set], written: &[String]) -> Vec<CompletionItem> {
         .collect()
 }
 
-/// Hover on a set's entry in `config.idp`'s `connections` (`manifest` is its
-/// text, `files` the package's, as the editor sees it).
-pub fn idp_hover<S: ProjectSource>(
-    manifest: &str,
-    position: Position,
-    files: &[S],
-) -> Option<Hover> {
-    let offset = position_to_offset(manifest, position)?;
-    if in_comment_or_string(manifest, offset) {
-        return None;
-    }
-    let entry = declared_table(manifest)
-        .into_iter()
-        .find(|entry| entry.span.0 <= offset && offset <= entry.span.1)?;
-    let mut sets = connections::sets_of(None, files);
-    // The text in the buffer, whatever `files` hold of the manifest.
-    let table = declared_table(manifest);
-    for set in &mut sets {
-        set.entry = table.iter().find(|e| e.name == set.name).cloned();
-    }
-    let set = sets
-        .into_iter()
-        .find(|set| set.name == entry.name)
-        .unwrap_or(Set {
-            name: entry.name.clone(),
-            members: vec![],
-            entry: Some(entry),
-        });
-    let wire = connections::wire_of(&Project::new(files.iter()));
-    Some(set_hover(&set, wire.as_ref()))
-}
-
-/// Completion of a new entry of `config.idp`'s `connections`: the sets
-/// protocols name that the table has no entry for.
-pub fn idp_completion<S: ProjectSource>(
-    manifest: &str,
-    position: Position,
-    files: &[S],
-) -> Vec<CompletionItem> {
-    let Some(offset) = position_to_offset(manifest, position) else {
-        return vec![];
-    };
-    if in_comment_or_string(manifest, offset) || !in_table_key_position(manifest, offset) {
-        return vec![];
-    }
-    let stated = declared_table(manifest);
-    connections::sets_of(None, files)
-        .into_iter()
-        .filter(|set| !set.members.is_empty() && !stated.iter().any(|e| e.name == set.name))
-        .map(|set| CompletionItem {
-            label: set.name.clone(),
-            kind: Some(CompletionItemKind::MODULE),
-            detail: Some(format!(
-                "set of {}, no entry yet",
-                protocol_list(&set.members)
-            )),
-            documentation: Some(markdown(
-                "States this set's own `wire`; what it leaves out is the \
-                 package's.",
-            )),
-            insert_text: Some(format!("{} = {{\n\t$0\n}}", set.name)),
-            insert_text_format: Some(InsertTextFormat::SNIPPET),
-            ..Default::default()
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::source::SourceFile;
+    use crate::test_support::connections::{package, MANIFEST};
     use crate::test_support::hover_text;
-    use lsp_types::Url;
-
-    const MANIFEST: &str =
-        "congregation app\nspecification_version = 1\nwire = { handshake = \"comline.handshake@2\" }\n";
-
-    fn file(path: &str, text: &str) -> SourceFile {
-        SourceFile::local(
-            Url::parse(&format!("file:///pkg/{path}")).unwrap(),
-            text.to_string(),
-        )
-    }
-
-    const OPS: &str = "@connection = admin\nprotocol Ops {\n    function restart();\n}\n";
-    const HEALTH: &str =
-        "@connection = [admin, public]\nprotocol Health {\n    function ping();\n}\n";
-
-    fn package(manifest: &str) -> Vec<SourceFile> {
-        vec![
-            file("config.idp", manifest),
-            file("src/ops.ids", OPS),
-            file("src/health.ids", HEALTH),
-        ]
-    }
 
     #[test]
     fn a_sets_hover_names_its_members_and_what_it_runs_on() {
@@ -310,45 +212,5 @@ mod tests {
         let sets = connections::sets_of(None, &files);
         let item = set_names(&sets, &[]).remove(0);
         assert_eq!(item.detail.as_deref(), Some("set of 2 protocols"));
-    }
-
-    #[test]
-    fn hovering_a_tables_entry_shows_its_set() {
-        let manifest = format!(
-            "{MANIFEST}connections = {{\n    admin = {{ wire = {{ envelope = \"comline.call@3\" }} }}\n}}\n"
-        );
-        let files = package(&manifest);
-        let line = manifest.lines().position(|l| l.contains("admin")).unwrap() as u32;
-        let hover = idp_hover(&manifest, Position::new(line, 6), &files).expect("a hover");
-        let text = hover_text(hover);
-        assert!(text.contains("@connection = admin"), "{text}");
-        assert!(text.contains("`Ops`, `Health`"), "{text}");
-        // Off the key, the client's.
-        assert!(idp_hover(&manifest, Position::new(line, 25), &files).is_none());
-    }
-
-    #[test]
-    fn a_table_offers_the_sets_it_has_no_entry_for() {
-        let manifest = format!(
-            "{MANIFEST}connections = {{\n    admin = {{ wire = {{ envelope = \"comline.call@3\" }} }}\n    \n}}\n"
-        );
-        let files = package(&manifest);
-        // On the empty line inside the table.
-        let line = manifest.lines().count() as u32 - 2;
-        let items = idp_completion(&manifest, Position::new(line, 4), &files);
-        let labels: Vec<_> = items.iter().map(|i| i.label.as_str()).collect();
-        assert_eq!(labels, ["public"]);
-        assert_eq!(items[0].insert_text.as_deref(), Some("public = {\n\t$0\n}"));
-    }
-
-    #[test]
-    fn nothing_is_offered_outside_the_table_or_inside_a_set() {
-        let manifest = format!("{MANIFEST}connections = {{\n    admin = {{ \n    }}\n}}\n");
-        let files = package(&manifest);
-        // Top level, before the table.
-        assert!(idp_completion(&manifest, Position::new(2, 0), &files).is_empty());
-        // Inside `admin`'s braces.
-        let line = manifest.lines().position(|l| l.contains("admin")).unwrap() as u32;
-        assert!(idp_completion(&manifest, Position::new(line, 14), &files).is_empty());
     }
 }
