@@ -13,6 +13,8 @@
 //! wire entries a visible package declares and the ones the package uses, and
 //! whether a `generator` is a file or an installed component. Nothing here ever
 //! runs a generator.
+//!
+//! [`ComlineToml::parse`]: comline_codegen::config::ComlineToml::parse
 
 mod code_actions;
 pub mod codes;
