@@ -333,8 +333,9 @@ impl<'p, 'a> Names<'p, 'a> {
     }
 
     /// What a build refuses in `docs[doc]` as it is written, before it freezes
-    /// it: an alias that leads back to itself, an annotation written twice or
-    /// in both its forms, a size no type can have.
+    /// it: an alias that leads back to itself, an annotation core doesn't know,
+    /// or one written where it doesn't go, twice or in both its forms, a size
+    /// no type can have.
     ///
     /// Without what is said better elsewhere: of a name that isn't in scope, by
     /// [`Names::reference_errors`], and of a name declared twice, by validation.

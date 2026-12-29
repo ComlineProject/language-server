@@ -302,6 +302,18 @@ fn how_a_schema_is_written_is_checked_as_a_build_does() {
             "annotations::both-forms",
         ),
         (
+            "protocol P {\n    @timout_ms = 5\n    function f();\n}\n",
+            "annotations::unknown",
+        ),
+        (
+            "@timeout_ms = 5\nstruct S {\n    x: u32\n}\n",
+            "annotations::misplaced",
+        ),
+        (
+            "protocol P {\n    @timeout_ms = 0\n    function f();\n}\n",
+            "validation::annotation-value-mismatch",
+        ),
+        (
             "struct S {\n    x: char[max Nope]\n}\n",
             "reference::not-in-scope",
         ),
@@ -316,6 +328,22 @@ fn how_a_schema_is_written_is_checked_as_a_build_does() {
         let codes: Vec<_> = errors.iter().map(|d| d.code.clone()).collect();
         let expected = NumberOrString::String(code.to_string());
         assert_eq!(codes, vec![Some(expected)], "{source}{errors:?}");
+    }
+}
+
+/// Core spans an annotation's error over all it is written on; the editor
+/// shows it at the name.
+#[test]
+fn an_unknown_or_misplaced_annotation_is_shown_at_the_name() {
+    for (source, line, name) in [
+        ("@whatever\nstruct Sample {\n    x: u32\n}\n", 1, 7..13),
+        ("@timeout_ms = 5\nstruct Sample {\n    x: u32\n}\n", 1, 7..13),
+    ] {
+        let d = diagnostics_in(source);
+        assert_eq!(d.len(), 1, "{d:?}");
+        let range = d[0].range;
+        assert_eq!((range.start.line, range.end.line), (line, line), "{d:?}");
+        assert_eq!(range.start.character..range.end.character, name, "{d:?}");
     }
 }
 

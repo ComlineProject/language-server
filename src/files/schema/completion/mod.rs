@@ -22,7 +22,7 @@ use crate::project::symbols::Namespace;
 use crate::project::{Project, ProjectDoc};
 use crate::text::{code_only, in_comment_or_string, is_declaration_keyword, position_to_offset};
 use comline_core::config_value::{self, ValueType};
-use comline_core::schema::idl::annotations::{self, AnnotationScope};
+use comline_core::schema::idl::annotations::{self, AnnotationScope, LeadingKind};
 use comline_core::schema::idl::vocabulary::{self, KeywordKind};
 use comline_core::settings::keys::{self, NameKind};
 use lsp_types::{CompletionItem, CompletionItemKind, Position, SymbolKind, Url};
@@ -160,6 +160,7 @@ fn completions_at<S: ProjectSource>(
         CompletionContext::AnnotationKey(scope) => {
             completions.extend(get_annotation_completions(
                 scope,
+                leading_kind(source, offset),
                 &effective_settings(source, offset, other_files),
             ));
         }
@@ -936,6 +937,8 @@ fn value_snippet(ty: &ValueType, n: usize) -> Option<String> {
         ValueType::Marker => return None,
         ValueType::Bool | ValueType::BoolOrStr => format!("${{{n}:true}}"),
         ValueType::Integer => format!("${{{n}:0}}"),
+        // The least it takes: a `0` may be out of range.
+        ValueType::IntegerIn { min, .. } => format!("${{{n}:{min}}}"),
         ValueType::Str => format!("\"${{{n}:text}}\""),
         // A closed set the editor can offer as a choice list. Quoted for
         // `StrEnum` (a string from a set), bare for `Keyword`.
@@ -1225,11 +1228,19 @@ fn dict_form_insert_text(info: &annotations::AnnotationInfo) -> Option<String> {
 /// [`annotations::KNOWN_ANNOTATIONS`] — the same table [`hover`] reads for
 /// an annotation key's own tooltip, so the two can't describe one key two
 /// different ways.
+///
+/// `declaration` is what a top-level annotation is written on, when that is
+/// already there: only what goes on it is offered. Core refuses the rest.
 fn get_annotation_completions(
     scope: AnnotationScope,
+    declaration: Option<LeadingKind>,
     effective: &comline_core::settings::SettingsDict,
 ) -> Vec<CompletionItem> {
     annotations::for_scope(scope)
+        .filter(|info| {
+            scope != AnnotationScope::Leading
+                || declaration.is_none_or(|kind| info.leading.contains(&kind))
+        })
         .flat_map(|info| {
             let plain = annotation_completion(info, scope, effective, annotation_insert_text(info));
             let dict = dict_form_insert_text(info).map(|snippet| {
@@ -1367,6 +1378,16 @@ enum CompletionContext {
     },
     /// Context couldn't be narrowed down.
     Unknown,
+}
+
+/// What a top-level annotation at `offset` is written on, once it is there.
+fn leading_kind(source: &str, offset: usize) -> Option<LeadingKind> {
+    match declaration_after(&code_only(source), offset)? {
+        "struct" => Some(LeadingKind::Struct),
+        "error" => Some(LeadingKind::Error),
+        "protocol" => Some(LeadingKind::Protocol),
+        _ => None,
+    }
 }
 
 /// The keyword of the declaration an annotation at `offset` attaches to:
