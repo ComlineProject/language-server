@@ -5,6 +5,7 @@
 //! interpreter, so the editor and a build agree. A manifest that doesn't parse
 //! (mid-edit) declares nothing, or core's defaults.
 
+use comline_core::diagnostics::Diagnostic;
 use comline_core::package::config::dependency::{DependencyConfig, DependencySource};
 
 use crate::file_kind::FileKind;
@@ -135,7 +136,7 @@ pub fn declared_settings(manifest: &str) -> comline_core::settings::SettingsDict
         return base_settings();
     };
     without_wire_entries(&mut congregation);
-    let Ok(units) = interpret(&ProjectContext::with_config(congregation)) else {
+    let Ok(units) = interpret(ProjectContext::with_config(congregation)) else {
         return base_settings();
     };
     frozen::settings(&units).cloned().unwrap_or_default()
@@ -173,7 +174,7 @@ pub fn package_settings<S: ProjectSource>(files: &[S]) -> comline_core::settings
 /// than once. Nor for a `settings` that refers to a dependency's block: that
 /// takes the dependency to judge, which the project it's part of has
 /// ([`resolve_cross_package_settings`]).
-pub fn manifest_error(manifest: &str, path: Option<&std::path::Path>) -> Option<String> {
+pub fn manifest_error(manifest: &str, path: Option<&std::path::Path>) -> Option<Diagnostic> {
     use comline_core::package::config::idl::grammar::Value;
     use comline_core::package::config::ir::context::{Origin, ProjectContext};
 
@@ -194,17 +195,35 @@ pub fn manifest_error(manifest: &str, path: Option<&std::path::Path>) -> Option<
             ProjectContext::with_config(congregation)
         }
     };
-    interpret(&context).err()
+    interpret(context).err()
 }
 
 /// What core makes of the manifest in `context`, as `comline package build` does, or
 /// why it can't.
+///
+/// One with no edition yet is read as of the newest, which the fix for it writes:
+/// that it's missing is `edition::check_config`'s to say, and takes nothing away
+/// from what else the manifest says.
 fn interpret(
-    context: &comline_core::package::config::ir::context::ProjectContext,
-) -> Result<Vec<comline_core::package::config::ir::frozen::FrozenUnit>, String> {
+    mut context: comline_core::package::config::ir::context::ProjectContext,
+) -> Result<Vec<comline_core::package::config::ir::frozen::FrozenUnit>, Diagnostic> {
+    use comline_core::edition::Edition;
     use comline_core::package::config::ir::interpreter::interpret::interpret_context;
 
-    interpret_context(context, None).map_err(|e| e.to_string())
+    const KEY: &str = "specification_version";
+    let written = &mut context.config.assignments;
+    if !written.iter().any(|a| a.value.key.text() == KEY) {
+        let newest = format!(
+            "congregation newest\n{KEY} = {}\n",
+            Edition::LATEST.number()
+        );
+        written.extend(
+            parser::parse_congregation(&newest)
+                .into_iter()
+                .flat_map(|c| c.assignments),
+        );
+    }
+    interpret_context(&context, None)
 }
 
 /// Where `manifest` names its entry `key`, to show what is wrong with the entry
@@ -218,34 +237,6 @@ pub fn key_span(manifest: &str, key: &str) -> (usize, usize) {
                 .map(|a| a.span.0)
         })
         .map_or((0, 0), |start| (start, start + key.len()))
-}
-
-/// Where in `manifest` a [`manifest_error`] belongs: the entry it's about
-/// when that's `wire.handshake` (its name or parameters), else the start of
-/// the file.
-pub fn manifest_error_span(manifest: &str, message: &str) -> (usize, usize) {
-    use comline_core::package::config::idl::grammar::Value;
-
-    let about = "handshake";
-    if !message.contains(about) {
-        return (0, 0);
-    }
-    parser::parse_congregation(manifest)
-        .and_then(|congregation| {
-            let wire = congregation
-                .assignments
-                .iter()
-                .find(|a| a.value.key.text() == "wire")?;
-            let Value::Dictionary(fields) = &wire.value.value else {
-                return None;
-            };
-            fields
-                .assignments
-                .iter()
-                .find(|a| a.value.key.text() == about)
-                .map(|a| a.span)
-        })
-        .unwrap_or((0, 0))
 }
 
 /// What a manifest freezes to, for the wire and wire entries the guarantee check
@@ -290,7 +281,7 @@ pub fn frozen_config(manifest: &str, path: Option<&std::path::Path>) -> FrozenCo
             Origin::Disk(path.to_path_buf()),
             congregation.clone(),
         );
-        if let Ok(units) = interpret(&context) {
+        if let Ok(units) = interpret(context) {
             return FrozenConfig {
                 units: Some(units),
                 complete: true,
@@ -299,7 +290,7 @@ pub fn frozen_config(manifest: &str, path: Option<&std::path::Path>) -> FrozenCo
     }
     // Without the profiles: the rest of the manifest is still what it says.
     without_wire_entries(&mut congregation);
-    match interpret(&ProjectContext::with_config(congregation)) {
+    match interpret(ProjectContext::with_config(congregation)) {
         Ok(units) => FrozenConfig {
             units: Some(units),
             complete: !declares_wire_entries,
@@ -338,7 +329,9 @@ fn wire_declares(
 /// reading its profile from the package directory, which the text alone
 /// doesn't have, so the key is left out wherever only other keys matter.
 /// The names it declares are read by [`declared_wire_entries`].
-fn without_wire_entries(congregation: &mut comline_core::package::config::idl::grammar::Congregation) {
+fn without_wire_entries(
+    congregation: &mut comline_core::package::config::idl::grammar::Congregation,
+) {
     use comline_core::package::config::idl::grammar::Value;
 
     for assignment in &mut congregation.assignments {
@@ -346,7 +339,8 @@ fn without_wire_entries(congregation: &mut comline_core::package::config::idl::g
             continue;
         }
         if let Value::Dictionary(wire) = &mut assignment.value.value {
-            wire.assignments.retain(|a| a.value.key.text() != "declares");
+            wire.assignments
+                .retain(|a| a.value.key.text() != "declares");
         }
     }
 }
@@ -376,8 +370,8 @@ pub struct DeclaredWireEntry {
 
 /// [`declared_wire_entries`], with each wire entry's suggested mappings.
 pub fn declared_wire_details(manifest: &str) -> Vec<DeclaredWireEntry> {
-    use comline_core::wire::{WireKind, WireMapping};
     use comline_core::package::config::idl::grammar::Value;
+    use comline_core::wire::{WireKind, WireMapping};
 
     let Some(congregation) = parser::parse_congregation(manifest) else {
         return vec![];
@@ -456,7 +450,7 @@ pub struct DeclaredWire {
 
 impl Default for DeclaredWire {
     fn default() -> Self {
-        use comline_core::schema::idl::annotations::{DEFAULT_FORMAT, DEFAULT_ENVELOPE};
+        use comline_core::schema::idl::annotations::{DEFAULT_ENVELOPE, DEFAULT_FORMAT};
         DeclaredWire {
             format: DEFAULT_FORMAT.to_string(),
             envelope: DEFAULT_ENVELOPE.to_string(),
@@ -518,7 +512,7 @@ pub fn declared_config(
         .assignments
         .retain(|a| !matches!(&a.value.key, Key::Identifier(id) if id.value == "settings"));
     without_wire_entries(&mut congregation);
-    interpret(&ProjectContext::with_config(congregation)).ok()
+    interpret(ProjectContext::with_config(congregation)).ok()
 }
 
 /// Every wire entry `config.idp` declares, frozen as core freezes it, with the
@@ -548,7 +542,9 @@ pub fn declared_wire_units(
         let Value::Dictionary(fields) = &mut wire.value.value else {
             return None;
         };
-        fields.assignments.retain(|f| f.value.key.text() == "declares");
+        fields
+            .assignments
+            .retain(|f| f.value.key.text() == "declares");
         let Value::Dictionary(entries) = &mut fields.assignments.first_mut()?.value.value else {
             return None;
         };
@@ -556,16 +552,14 @@ pub fn declared_wire_units(
         congregation.assignments = vec![wire];
         let context =
             ProjectContext::with_config_from_origin(Origin::Disk(path.to_path_buf()), congregation);
-        let units = interpret(&context).ok()?;
+        let units = interpret(context).ok()?;
         units
             .into_iter()
             .find(|u| matches!(u, ConfigUnit::WireDeclaration { .. }))
     };
     declared_wire_details(manifest)
         .into_iter()
-        .map(|e| {
-            frozen_one(&e.name).unwrap_or_else(|| bare_wire_entry(e.name, e.kind, e.map))
-        })
+        .map(|e| frozen_one(&e.name).unwrap_or_else(|| bare_wire_entry(e.name, e.kind, e.map)))
         .collect()
 }
 
@@ -638,7 +632,8 @@ fn resolve_named_settings_block<S: ProjectSource>(
 
     let mut found: Option<(comline_core::settings::SettingsDict, String)> = None;
     for file in other_files {
-        if file.dependency() != Some(dep_name) || FileKind::of(file.uri()) != Some(FileKind::Schema) {
+        if file.dependency() != Some(dep_name) || FileKind::of(file.uri()) != Some(FileKind::Schema)
+        {
             continue;
         }
         let Some(document) = parser::parse_document(file.text()) else {
@@ -646,11 +641,13 @@ fn resolve_named_settings_block<S: ProjectSource>(
         };
         let units = IncrementalInterpreter::from_declarations(document.0);
         for unit in &units {
-            let SchemaFrozenUnit::Settings(comline_core::schema::ir::frozen::unit_items::Settings {
-                name: Some(n),
-                values,
-                ..
-            }) = unit
+            let SchemaFrozenUnit::Settings(
+                comline_core::schema::ir::frozen::unit_items::Settings {
+                    name: Some(n),
+                    values,
+                    ..
+                },
+            ) = unit
             else {
                 continue;
             };
@@ -769,7 +766,8 @@ mod tests {
             "congregation app\nid = \"nope\"\nspecification_version = 1\n",
             None,
         )
-        .expect("a malformed id is an error");
+        .expect("a malformed id is an error")
+        .message;
         assert!(err.contains("hex"), "{err}");
     }
 
@@ -779,7 +777,9 @@ mod tests {
         // server died rather than reporting anything.
         let manifest = "congregation app\nspecification_version = 1\n\
             dependencies = {\n    std = {}\n}\n";
-        let err = manifest_error(manifest, None).expect("a reserved dependency name is an error");
+        let err = manifest_error(manifest, None)
+            .expect("a reserved dependency name is an error")
+            .message;
         assert!(err.contains("std"), "got: {err}");
         assert!(err.contains("reserved"), "got: {err}");
     }
@@ -800,13 +800,23 @@ mod tests {
     }
 
     #[test]
+    fn a_manifest_with_no_edition_yet_still_says_the_rest() {
+        let manifest = "congregation app\nwire = { format = \"json@1\" }\n";
+        assert!(frozen_config(manifest, None).units.is_some());
+        // Its absence is the edition check's to say.
+        assert_eq!(manifest_error(manifest, None), None);
+    }
+
+    #[test]
     fn a_registry_with_empty_braces_is_an_error_not_a_panic() {
         // It's there as soon as a `{` is typed and the editor closes it.
         let manifest = "congregation app\nspecification_version = 1\n\
             publish_registries = {\n    main = {}\n}\n";
         assert_eq!(
-            manifest_error(manifest, None).as_deref(),
-            Some("publish registry 'main' needs a 'uri'")
+            manifest_error(manifest, None)
+                .map(|error| error.message)
+                .as_deref(),
+            Some("'publish_registries.main' needs a `uri`")
         );
         // The others core is asked for.
         assert!(frozen_config(manifest, None).units.is_none());
@@ -981,19 +991,20 @@ mod tests {
                 "`speed` isn't a parameter of handshake `comline.handshake@2`",
             ),
         ] {
-            let manifest = format!("{base}wire = {{ handshake = {{ name = \"comline.handshake@2\" {written} }} }}\n");
-            let err = manifest_error(&manifest, None).expect(written);
-            assert!(err.contains(says), "{err}");
-            let (start, end) = manifest_error_span(&manifest, &err);
-            assert!(
-                manifest[start..end].starts_with("handshake = {"),
-                "{:?}",
-                &manifest[start..end]
+            let manifest = format!(
+                "{base}wire = {{ handshake = {{ name = \"comline.handshake@2\" {written} }} }}\n"
             );
+            let error = manifest_error(&manifest, None).expect(written);
+            assert!(error.message.contains(says), "{error}");
+            let (start, end) = error.span.expect("a place");
+            let at = &manifest[start..end];
+            assert_eq!(at, "handshake");
         }
         let manifest =
             format!("{base}wire = {{ handshake = {{ name = \"comline.handshake@1\" scope = \"package\" }} }}\n");
-        let err = manifest_error(&manifest, None).expect("comline.handshake@1 takes none");
+        let err = manifest_error(&manifest, None)
+            .expect("comline.handshake@1 takes none")
+            .message;
         assert!(err.contains("takes no parameters"), "{err}");
     }
 
@@ -1015,7 +1026,9 @@ mod tests {
         assert_eq!(languages[0].language, "rust");
         assert_eq!(languages[0].version, "1.85.0");
 
-        let err = manifest_error(&manifest(named), None).expect("the hash is missing");
+        let err = manifest_error(&manifest(named), None)
+            .expect("the hash is missing")
+            .message;
         assert!(err.contains("needs a `hash`"), "{err}");
     }
 }

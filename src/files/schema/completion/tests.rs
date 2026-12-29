@@ -411,20 +411,14 @@ fn a_value_of_several_forms_inserts_the_plainest_and_a_dictionary_its_required_k
     );
     const KEYS: &[DictKey] = &[
         DictKey {
-            key: "name",
-            value: ValueType::StrEnum(&[]),
             required: true,
+            ..DictKey::new("name", ValueType::StrEnum(&[]))
         },
         DictKey {
-            key: "level",
-            value: ValueType::Integer,
             required: true,
+            ..DictKey::new("level", ValueType::Integer)
         },
-        DictKey {
-            key: "note",
-            value: ValueType::Str,
-            required: false,
-        },
+        DictKey::new("note", ValueType::Str),
     ];
     assert_eq!(
         value_snippet(&ValueType::Dict(KEYS), 1).as_deref(),

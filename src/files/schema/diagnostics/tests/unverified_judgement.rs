@@ -400,7 +400,7 @@ fn vectors_that_cant_prove_their_profile_are_said_in_the_manifest() {
             "it has no case `lines/error`",
         ),
     ] {
-        let message = error(vectors).unwrap_or_else(|| panic!("{vectors}"));
+        let message = error(vectors).unwrap_or_else(|| panic!("{vectors}")).message;
         assert!(message.contains(why), "{message}");
     }
 }

@@ -17,6 +17,7 @@ use crate::project::Project;
 use crate::server::dependencies;
 use crate::server::document::{Document, DocumentStore};
 use crate::server::workspace::{self, WorkspaceIndex};
+use crate::text::position_to_offset;
 
 //
 use comline_core::package::layout::SCHEMAS_DIR;
@@ -548,11 +549,6 @@ impl LanguageServer for Backend {
                     },
                 )
             }
-            // `None` (the cursor isn't inside a `settings` block, or on a
-            // language or a set of connections) falls through to VS Code's own
-            // idpSchema.ts-backed client provider - an independent
-            // registration, merged by VS Code with whatever the server
-            // returns, not middleware.
             FileKind::PackageConfig => {
                 package_config::hover(&document.text, position, || self.view_of(&uri))
             }
@@ -581,9 +577,6 @@ impl LanguageServer for Backend {
                 position,
                 &self.other_project_files(&uri),
             ),
-            // Handled client-side (see idpSchema.ts), but for the sets the
-            // package's protocols name that `connections` has no entry for,
-            // and the registries std names.
             FileKind::PackageConfig => {
                 package_config::completion(&document.text, position, &self.view_of(&uri))
             }
@@ -605,8 +598,14 @@ impl LanguageServer for Backend {
 
         tracing::debug!("Go-to-definition request for {} at {:?}", uri, position);
 
-        let Some(document) = self.open_schema(&uri) else {
-            return Ok(None);
+        let document = match self.open_file(&uri) {
+            Some((FileKind::Schema, document)) => document,
+            Some((FileKind::PackageConfig, document)) => {
+                let location = position_to_offset(&document.text, position)
+                    .and_then(|offset| package_config::definition(&document.text, offset));
+                return Ok(location.map(GotoDefinitionResponse::Scalar));
+            }
+            _ => return Ok(None),
         };
 
         let other_files = self.other_project_files(&uri);
@@ -689,7 +688,9 @@ impl LanguageServer for Backend {
         let config = match config {
             Ok(config) => config,
             Err(error) => {
-                self.client.show_message(MessageType::ERROR, format!("Formatting: {error}")).await;
+                self.client
+                    .show_message(MessageType::ERROR, format!("Formatting: {error}"))
+                    .await;
                 return Ok(None);
             }
         };
@@ -700,7 +701,9 @@ impl LanguageServer for Backend {
             // A syntax error is already a diagnostic; a rule conflict isn't.
             Err(comline_formatter::Error::Syntax(_)) => Ok(None),
             Err(error) => {
-                self.client.show_message(MessageType::ERROR, format!("Formatting: {error}")).await;
+                self.client
+                    .show_message(MessageType::ERROR, format!("Formatting: {error}"))
+                    .await;
                 Ok(None)
             }
         }

@@ -1,16 +1,16 @@
-//! Completion in a `config.idp`: the sets the package's protocols name, in
-//! `connections`, and the registries std names, in `publish_registries`.
-//! Everywhere else it's the client's (`idpSchema.ts`).
+//! Completion in a `config.idp`: its keys and values ([`keys`]), and in
+//! `connections` the sets the package's protocols name.
 
+use comline_core::package::config::manifest::cursor::{self, Expects};
 use lsp_types::{CompletionItem, CompletionItemKind, InsertTextFormat, Position};
 
-use crate::files::package_config::registries;
+use crate::files::package_config::keys;
 use crate::markup::markdown;
-use crate::project::connections::{self, declared_table, in_table_key_position, protocol_list};
+use crate::project::connections::{self, declared_table, protocol_list};
 use crate::project::source::ProjectSource;
-use crate::text::{in_comment_or_string, position_to_offset};
+use crate::text::position_to_offset;
 
-/// Completion of a registry std names, or of a new entry of `config.idp`'s
+/// Completion of a key or a value, or of a new entry of `config.idp`'s
 /// `connections`: the sets protocols name that the table has no entry for.
 pub fn completion<S: ProjectSource>(
     manifest: &str,
@@ -20,17 +20,12 @@ pub fn completion<S: ProjectSource>(
     let Some(offset) = position_to_offset(manifest, position) else {
         return vec![];
     };
-    if in_comment_or_string(manifest, offset) {
-        return vec![];
-    }
 
-    let registries = registries::completion(manifest, offset);
-    if !registries.is_empty() {
-        return registries;
-    }
-
-    if !in_table_key_position(manifest, offset) {
-        return vec![];
+    let in_connections = cursor::at(manifest, offset).is_some_and(|place| {
+        place.path == ["connections"] && matches!(place.expects, Expects::Key(_))
+    });
+    if !in_connections {
+        return keys::completion(manifest, offset);
     }
 
     let stated = declared_table(manifest);
@@ -75,13 +70,19 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_offered_outside_the_table_or_inside_a_set() {
+    fn a_set_is_only_offered_directly_in_the_table() {
         let manifest = format!("{MANIFEST}connections = {{\n    admin = {{ \n    }}\n}}\n");
         let files = package(&manifest);
-        // Top level, before the table.
-        assert!(completion(&manifest, Position::new(2, 0), &files).is_empty());
+        let offered = |line, column| -> Vec<String> {
+            let items = completion(&manifest, Position::new(line, column), &files);
+            items.into_iter().map(|item| item.label).collect()
+        };
+        // Top level, before the table: the keys that go there.
+        let top = offered(2, 0);
+        assert!(top.contains(&"publish_registries".to_string()), "{top:?}");
+        assert!(!top.contains(&"public".to_string()), "{top:?}");
         // Inside `admin`'s braces.
         let line = manifest.lines().position(|l| l.contains("admin")).unwrap() as u32;
-        assert!(completion(&manifest, Position::new(line, 14), &files).is_empty());
+        assert_eq!(offered(line, 14), ["wire"]);
     }
 }
