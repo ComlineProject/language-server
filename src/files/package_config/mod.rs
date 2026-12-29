@@ -16,6 +16,7 @@ mod code_actions;
 mod completion;
 mod diagnostics;
 mod hover;
+mod registries;
 
 #[cfg(feature = "server")]
 pub use code_actions::code_actions;

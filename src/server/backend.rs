@@ -582,7 +582,8 @@ impl LanguageServer for Backend {
                 &self.other_project_files(&uri),
             ),
             // Handled client-side (see idpSchema.ts), but for the sets the
-            // package's protocols name that `connections` has no entry for.
+            // package's protocols name that `connections` has no entry for,
+            // and the registries std names.
             FileKind::PackageConfig => {
                 package_config::completion(&document.text, position, &self.view_of(&uri))
             }

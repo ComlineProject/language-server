@@ -1,15 +1,17 @@
 //! Completion in a `config.idp`: the sets the package's protocols name, in
-//! `connections`. Everywhere else it's the client's (`idpSchema.ts`).
+//! `connections`, and the registries std names, in `publish_registries`.
+//! Everywhere else it's the client's (`idpSchema.ts`).
 
 use lsp_types::{CompletionItem, CompletionItemKind, InsertTextFormat, Position};
 
+use crate::files::package_config::registries;
 use crate::markup::markdown;
 use crate::project::connections::{self, declared_table, in_table_key_position, protocol_list};
 use crate::project::source::ProjectSource;
 use crate::text::{in_comment_or_string, position_to_offset};
 
-/// Completion of a new entry of `config.idp`'s `connections`: the sets
-/// protocols name that the table has no entry for.
+/// Completion of a registry std names, or of a new entry of `config.idp`'s
+/// `connections`: the sets protocols name that the table has no entry for.
 pub fn completion<S: ProjectSource>(
     manifest: &str,
     position: Position,
@@ -18,9 +20,19 @@ pub fn completion<S: ProjectSource>(
     let Some(offset) = position_to_offset(manifest, position) else {
         return vec![];
     };
-    if in_comment_or_string(manifest, offset) || !in_table_key_position(manifest, offset) {
+    if in_comment_or_string(manifest, offset) {
         return vec![];
     }
+
+    let registries = registries::completion(manifest, offset);
+    if !registries.is_empty() {
+        return registries;
+    }
+
+    if !in_table_key_position(manifest, offset) {
+        return vec![];
+    }
+
     let stated = declared_table(manifest);
     connections::sets_of(None, files)
         .into_iter()

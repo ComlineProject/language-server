@@ -1,6 +1,6 @@
 //! Hover in a `config.idp`: on its `settings` blocks, the languages declared in
-//! `code_generation`, and the sets in `connections`. Everywhere else it's the
-//! client's (`idpSchema.ts`).
+//! `code_generation`, the sets in `connections`, and the registries std names in
+//! `publish_registries`. Everywhere else it's the client's (`idpSchema.ts`).
 //!
 //! All of it works against the raw parsed text, the same way a schema's hover
 //! does, never touching `FrozenUnit`/IR: a manifest a build refuses still has
@@ -11,6 +11,7 @@ use comline_core::settings::catalog;
 use lsp_types::{Hover, MarkedString, Position};
 use rust_sitter::Spanned;
 
+use crate::files::package_config::registries;
 use crate::markup::{self, code, recognized_keys};
 use crate::parser;
 use crate::project::connections::{self, declared_table, set_hover, Set};
@@ -29,11 +30,15 @@ pub fn hover<S: ProjectSource>(
 }
 
 /// Hover on what the text says without the package's schemas: a `settings`
-/// block, or a declared language.
+/// block, a declared language, or a registry std names.
 fn text_hover(source: &str, position: Position) -> Option<Hover> {
     let offset = position_to_offset(source, position)?;
     if in_comment_or_string(source, offset) {
         return None;
+    }
+
+    if let Some(hover) = registries::hover(source, offset) {
+        return Some(hover);
     }
 
     let congregation = parser::parse_congregation(source)?;
