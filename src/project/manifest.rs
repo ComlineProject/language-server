@@ -183,7 +183,7 @@ pub fn manifest_error(manifest: &str, path: Option<&std::path::Path>) -> Option<
     });
     let context = match path {
         // On disk, `wire.declares` is checked as a build checks it: each
-        // profile read from beside the manifest.
+        // profile and its vectors read from beside the manifest.
         Some(path) => {
             ProjectContext::with_config_from_origin(Origin::Disk(path.to_path_buf()), congregation)
         }
@@ -259,8 +259,8 @@ pub struct FrozenConfig {
     /// Whether `units` holds every wire entry the manifest declares. A
     /// wire entry freezes with the facts its profile states and whether vectors
     /// sit beside it, which only the package's directory can say: where the
-    /// manifest isn't on disk, or a profile can't be read, the entries are
-    /// left out and this is `false`.
+    /// manifest isn't on disk, or core refuses a profile or its vectors, the
+    /// entries are left out and this is `false`.
     pub complete: bool,
 }
 
