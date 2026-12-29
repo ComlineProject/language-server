@@ -163,12 +163,12 @@ struct User {
     }
 
     #[test]
-    fn hover_on_an_unrecognised_annotation_still_shows_something() {
+    fn hover_on_an_unknown_annotation_says_the_build_refuses_it() {
         let source = "protocol P {\n    @custom_key = 1\n    function f();\n}\n";
         let hover = hover_at(source, 1, 8).expect("hover should resolve");
         let text = hover_text(hover);
         assert!(text.contains("@custom_key"), "got: {text}");
-        assert!(text.contains("open namespace"), "got: {text}");
+        assert!(text.contains("the build refuses it"), "got: {text}");
     }
 
     #[test]

@@ -608,7 +608,7 @@ fn handshakes_dictionary_form_is_offered_with_every_parameter() {
         assert!(dict.contains(part), "{part} missing from {dict}");
     }
     // Offered beside the plain form, under the same name.
-    let items = get_annotation_completions(AnnotationScope::Leading, &Default::default());
+    let items = get_annotation_completions(AnnotationScope::Leading, None, &Default::default());
     let forms: Vec<&CompletionItem> = items
         .iter()
         .filter(|c| c.filter_text.as_deref().unwrap_or(&c.label) == "handshake")
@@ -657,13 +657,40 @@ fn above_a_type_alias_validators_and_deprecated_are_offered() {
     assert!(!labels.iter().any(|l| l.contains("envelope")), "{labels:?}");
 }
 #[test]
-fn above_a_struct_validators_are_not_offered() {
-    let labels = labels_at_end_of("@\nstruct S {\n}\n", 0);
-    assert!(
-        !labels.iter().any(|l| l.contains("validators")),
-        "{labels:?}"
-    );
-    assert!(labels.iter().any(|l| l.contains("envelope")), "{labels:?}");
+fn above_a_declaration_only_what_goes_on_it_is_offered() {
+    // The label of a forbidden one says so after its key.
+    let offers = |source: &str, key: &str| {
+        labels_at_end_of(source, 0)
+            .iter()
+            .any(|label| label.split(' ').next() == Some(key))
+    };
+    let above_struct = "@\nstruct S {\n}\n";
+    let above_error = "@\nerror E {\n}\n";
+    let above_protocol = "@\nprotocol P {\n}\n";
+    for source in [above_struct, above_error, above_protocol] {
+        assert!(offers(source, "deprecated"), "{source}");
+        assert!(!offers(source, "validators"), "{source}");
+    }
+    assert!(offers(above_struct, "max_depth"));
+    assert!(!offers(above_struct, "envelope"));
+    assert!(!offers(above_error, "max_depth"));
+    assert!(offers(above_protocol, "envelope"));
+    assert!(!offers(above_protocol, "max_depth"));
+    // Nothing written below yet: any of them.
+    for key in ["max_depth", "envelope", "deprecated"] {
+        assert!(offers("@", key), "{key}");
+    }
+}
+#[test]
+fn a_number_starts_at_the_least_its_annotation_takes() {
+    for (key, snippet) in [
+        ("timeout_ms", "timeout_ms = ${1:1}$0"),
+        ("max_depth", "max_depth = ${1:1}$0"),
+        ("id", "id = ${1:0}$0"),
+    ] {
+        let info = annotations::lookup(key).unwrap();
+        assert_eq!(annotation_insert_text(info).as_deref(), Some(snippet));
+    }
 }
 #[test]
 fn a_marker_annotation_inserts_no_value_half() {

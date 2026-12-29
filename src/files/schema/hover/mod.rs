@@ -721,16 +721,13 @@ fn create_annotation_hover(info: &annotations::AnnotationInfo) -> Hover {
     .build()
 }
 
-/// Hover for an `@key` this server doesn't have a description for.
-/// `@key=value` is an open namespace — an unrecognised key is still
-/// perfectly valid, just not one this server knows the meaning of (yet).
+/// Hover for an `@key` there is no annotation by the name of, which fails the
+/// build. The diagnostic beside it says what was likely meant.
 fn create_unknown_annotation_hover(key: &str) -> Hover {
     hover(vec![
         code(format!("@{key}")),
         MarkedString::from_markdown(
-            "Not a recognised annotation — still parses and freezes fine (`@key=value` is \
-             an open namespace), but nothing this server knows about reads it."
-                .to_string(),
+            "There is no annotation by this name, so the build refuses it.".to_string(),
         ),
     ])
 }

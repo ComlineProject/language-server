@@ -62,8 +62,8 @@ const UNVERIFIED_CLAIMS_NOT_GIVEN_UP: [&str; 2] =
 pub const MESSAGE_NOT_INTERPOLATED: &str = "validation::message-not-interpolated";
 
 /// Diagnostics core spans over a whole declaration, which the editor shows
-/// at its name instead: a duplicate, an annotation written twice or in both its
-/// forms, and what's said about a validator as a whole (its targets, its
+/// at its name instead: a duplicate, an annotation core doesn't know, or one
+/// written where it doesn't go, twice or in both its forms, and what's said about a validator as a whole (its targets, its
 /// asserts' references, an empty `validate`).
 fn narrows_to_name(code: &str) -> bool {
     matches!(
@@ -71,6 +71,8 @@ fn narrows_to_name(code: &str) -> bool {
         DUPLICATE_DECLARATION
             | DUPLICATE_BLOCK
             | "annotations::both-forms"
+            | "annotations::misplaced"
+            | "annotations::unknown"
             | "annotations::written-twice"
             | "validation::validator-checks-nothing"
             | "validation::validator-missing-target"
