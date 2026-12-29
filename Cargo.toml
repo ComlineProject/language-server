@@ -38,20 +38,20 @@ serde_json = "1.0"
 # Pure Rust, so the analysis library still builds for wasm32. The same
 # release line `comline-codegen`'s `toml` 0.8 parses with.
 toml_edit = { version = "0.22", default-features = false, features = ["parse"] }
-comline-core = { git = "https://github.com/ComlineProject/core", rev = "4008e2bfa5820e21760f340c5572c0960183294a" }
+comline-core = { git = "https://github.com/ComlineProject/core", rev = "5933b9543d6f89b66b3b9a6ebe830dc478ee537d" }
 # What each generator supports, feature by feature (`comline_codegen::features`)
 # - for warning at a use a declared language can't generate. Only the
 # generators' `SUPPORT` tables are read; nothing is generated. No generator is
 # linked: their tables are in what `comline component` installed.
-comline-codegen = { git = "https://github.com/ComlineProject/generation", rev = "f452ac8e0d3666870872f41a225cb13fccc20b23" }
+comline-codegen = { git = "https://github.com/ComlineProject/generation", rev = "fb0f3a2977de0cef2658e1381f0db3ccb939a49f" }
 # The components `comline component` installed, which generate what the CLI
 # generates here. Only their descriptions are read.
-comline-components = { git = "https://github.com/ComlineProject/generation", rev = "f452ac8e0d3666870872f41a225cb13fccc20b23" }
+comline-components = { git = "https://github.com/ComlineProject/generation", rev = "fb0f3a2977de0cef2658e1381f0db3ccb939a49f" }
 semver = "1"
 
 # Document formatting, the same formatter `comline fmt` runs. Pinned to a
 # rev on the same `comline-core` rev as above, so there's one core.
-comline-formatter = { git = "https://github.com/ComlineProject/formatter", rev = "6a27c22db52a951b346ea0a51a8e088f85f9a05c" }
+comline-formatter = { git = "https://github.com/ComlineProject/formatter", rev = "ecd556fb1ebe0f25c8619efd5880c8a8089544ef" }
 
 # `server`-only.
 tower-lsp = { version = "0.20.0", optional = true }

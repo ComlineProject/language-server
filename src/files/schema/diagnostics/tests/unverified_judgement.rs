@@ -293,17 +293,28 @@ const LINES_PROFILE: &str = r#"{
   }
 }"#;
 
+/// Vectors with every case the profile names. Core reads which there are, and
+/// runs none, so the bytes mean nothing.
+const LINES_VECTORS: &str = r#"{
+  "feature": "lines",
+  "cases": [
+    { "id": "lines/request", "op": "request", "input": { "envelope": "com.acme.lines@1" }, "bytes": "00" },
+    { "id": "lines/request-binary", "op": "request", "input": { "envelope": "com.acme.lines@1" }, "bytes": "00" },
+    { "id": "lines/error", "op": "response", "input": { "envelope": "com.acme.lines@1" }, "bytes": "00" }
+  ]
+}"#;
+
+/// The manifest of `lines`.
+const LINES_MANIFEST: &str = "congregation lines\nspecification_version = 1\n\
+    wire = { declares = {\n    \"com.acme.lines@1\" = { kind = \"envelope\" profile = \"profiles/lines.json\" }\n} }\n";
+
 /// `lines`, a package that declares an envelope, as a dependency of `app`,
 /// which makes it the package's own wire.
 fn app_over_lines(dir: &Dir, vectors: bool, lines_in_view: bool) -> Vec<(String, String)> {
-    let lines_manifest = dir.write(
-        "lines/config.idp",
-        "congregation lines\nspecification_version = 1\n\
-         wire = { declares = {\n    \"com.acme.lines@1\" = { kind = \"envelope\" profile = \"profiles/lines.json\" }\n} }\n",
-    );
+    let lines_manifest = dir.write("lines/config.idp", LINES_MANIFEST);
     dir.write("lines/profiles/lines.json", LINES_PROFILE);
     if vectors {
-        dir.write("lines/profiles/lines.vectors.json", "{}");
+        dir.write("lines/profiles/lines.vectors.json", LINES_VECTORS);
     }
     let manifest = dir.write(
         "app/config.idp",
@@ -366,6 +377,32 @@ fn a_dependencys_envelope_with_vectors_gives_nothing_up() {
         !says(&found, "unverified::wire-conformance"),
         "{found:?}"
     );
+}
+
+/// Vectors that couldn't prove the profile are said in the `config.idp` that
+/// declares the envelope, as the build refuses them.
+#[test]
+fn vectors_that_cant_prove_their_profile_are_said_in_the_manifest() {
+    let dir = Dir::new("bad-vectors");
+    let manifest = dir.write("config.idp", LINES_MANIFEST).to_file_path().unwrap();
+    dir.write("profiles/lines.json", LINES_PROFILE);
+    let error = |vectors: &str| {
+        dir.write("profiles/lines.vectors.json", vectors);
+        crate::project::manifest::manifest_error(LINES_MANIFEST, Some(&manifest))
+    };
+
+    assert_eq!(error(LINES_VECTORS), None);
+    for (vectors, why) in [
+        ("{}", "it isn't a vectors file"),
+        (r#"{ "feature": "lines", "cases": [] }"#, "it has no cases"),
+        (
+            &LINES_VECTORS.replace("lines/error", "lines/other"),
+            "it has no case `lines/error`",
+        ),
+    ] {
+        let message = error(vectors).unwrap_or_else(|| panic!("{vectors}"));
+        assert!(message.contains(why), "{message}");
+    }
 }
 
 /// (e) A dependency's manifest the view doesn't have is an envelope it can't
