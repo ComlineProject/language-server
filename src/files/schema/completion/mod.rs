@@ -957,6 +957,11 @@ fn value_snippet(ty: &ValueType, n: usize) -> Option<String> {
         ValueType::Dict(keys) => {
             format!("{{ {} }}", dict_entries(keys.iter().filter(|k| k.required), n))
         }
+        ValueType::IntegerOf(numbers) => format!("${{{n}:{}}}", numbers.first()?),
+        ValueType::List(_) => format!("[${n}]"),
+        ValueType::Address(_) | ValueType::WireEntry(_) => format!("\"${n}\""),
+        ValueType::Ref(_) => format!("${n}"),
+        ValueType::Map(_) | ValueType::Settings => format!("{{ ${n} }}"),
     })
 }
 

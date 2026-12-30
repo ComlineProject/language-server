@@ -64,12 +64,12 @@ pub fn diagnostics(
     // Skipped when something above already said it: the dependencies'
     // check covers their block in more detail, and anchors its range at
     // the entry rather than at the top of the file.
-    if let Some(message) = manifest::manifest_error(text, path) {
+    if let Some(refused) = manifest::manifest_error(text, path) {
         // An unknown edition is the build's error too; the one above says
         // it with a span and a fix.
-        let about_edition = edition_said && message.contains("specification_version");
-        if !about_edition && !found.iter().any(|d| d.message == message) {
-            found.push(error(manifest::manifest_error_span(text, &message), message));
+        let about_edition = edition_said && refused.message.contains("specification_version");
+        if !about_edition && !found.iter().any(|d| d.message == refused.message) {
+            found.push(from_core(text, &refused));
         }
     }
 
@@ -206,7 +206,9 @@ mod tests {
     fn an_unknown_edition_is_said_once() {
         let text = "congregation app\nspecification_version = 99\n";
         // The build's own error is about it too.
-        let refused = manifest::manifest_error(text, None).expect("no such edition");
+        let refused = manifest::manifest_error(text, None)
+            .expect("no such edition")
+            .message;
         assert!(refused.contains("specification_version"), "{refused}");
 
         let found = messages(text, DependencyCheck::default);
@@ -218,7 +220,9 @@ mod tests {
     fn what_the_dependencies_check_said_isnt_said_again() {
         let text = "congregation app\nspecification_version = 1\n\
             dependencies = {\n    std = {}\n}\n";
-        let said = manifest::manifest_error(text, None).expect("`std` is reserved");
+        let said = manifest::manifest_error(text, None)
+            .expect("`std` is reserved")
+            .message;
         assert_eq!(messages(text, DependencyCheck::default), vec![said.clone()]);
 
         let already = Diagnostic {

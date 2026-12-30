@@ -1,16 +1,18 @@
-//! Hover in a `config.idp`: on its `settings` blocks, the languages declared in
-//! `code_generation`, and the sets in `connections`. Everywhere else it's the
-//! client's (`idpSchema.ts`).
+//! Hover in a `config.idp`: on its keys and what they name ([`keys`]), and with
+//! more to say on `settings`, on the languages declared in `code_generation` and
+//! on the sets in `connections`.
 //!
 //! All of it works against the raw parsed text, the same way a schema's hover
 //! does, never touching `FrozenUnit`/IR: a manifest a build refuses still has
 //! its hovers.
 
 use comline_core::package::config::idl::grammar::{Assignment, Key, Value};
+use comline_core::package::config::manifest::cursor::{self, Subject};
 use comline_core::settings::catalog;
 use lsp_types::{Hover, MarkedString, Position};
 use rust_sitter::Spanned;
 
+use crate::files::package_config::keys;
 use crate::markup::{self, code, recognized_keys};
 use crate::parser;
 use crate::project::connections::{self, declared_table, set_hover, Set};
@@ -25,22 +27,31 @@ pub fn hover<S: ProjectSource>(
     position: Position,
     files: impl FnOnce() -> Vec<S>,
 ) -> Option<Hover> {
-    text_hover(text, position).or_else(|| connections_hover(text, position, &files()))
+    let offset = position_to_offset(text, position)?;
+    let subject = cursor::subject(text, offset).map(|(_, subject)| subject);
+
+    let special = match &subject {
+        Some(Subject::Key(path, _)) => {
+            match path.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                ["code_generation", "languages", target] => language_hover(target),
+                ["connections", _] => connections_hover(text, position, &files()),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    special
+        .or_else(|| settings_hover(text, offset))
+        .or_else(|| subject.as_ref().map(keys::hover))
 }
 
-/// Hover on what the text says without the package's schemas: a `settings`
-/// block, or a declared language.
-fn text_hover(source: &str, position: Position) -> Option<Hover> {
-    let offset = position_to_offset(source, position)?;
+/// Hover on a `settings` block.
+fn settings_hover(source: &str, offset: usize) -> Option<Hover> {
     if in_comment_or_string(source, offset) {
         return None;
     }
 
     let congregation = parser::parse_congregation(source)?;
-
-    if let Some(hover) = language_hover(&congregation.assignments, offset) {
-        return Some(hover);
-    }
 
     let top = congregation.assignments.iter().find(|a| {
         matches!(&a.value.key, Key::Identifier(id) if id.value == "settings")
@@ -50,7 +61,7 @@ fn text_hover(source: &str, position: Position) -> Option<Hover> {
 
     let mut path = vec!["settings".to_string()];
     let mut current = &top.value;
-    while let Some(child) = dictionary(current).and_then(|d| containing(d, offset, None)) {
+    while let Some(child) = dictionary(current).and_then(|d| containing(d, offset)) {
         path.push(child.key.text());
         current = child;
     }
@@ -63,30 +74,18 @@ fn text_hover(source: &str, position: Position) -> Option<Hover> {
 
 /// Cursor on an entry of `code_generation.languages` (`rust#1.85.0 = {...}`):
 /// what that language's generator supports, from its own `SUPPORT` table.
-/// `None` elsewhere, or for a language this build has no generator for.
-fn language_hover(assignments: &[Spanned<Assignment>], offset: usize) -> Option<Hover> {
-    let generation = dictionary(containing(assignments, offset, Some("code_generation"))?)?;
-    let languages = dictionary(containing(generation, offset, Some("languages"))?)?;
-    let entry = containing(languages, offset, None)?;
-    let key = entry.key.text();
-    let (language, version) = key.split_once('#')?;
+/// `None` for a language this build has no generator for.
+fn language_hover(target: &str) -> Option<Hover> {
+    let (language, version) = target.split_once('#')?;
     let summary = crate::project::generation::summary(language, version)?;
     Some(markup::hover(vec![MarkedString::from_markdown(summary)]))
 }
 
-/// The assignment in `assignments` the cursor is in - named `key`, if given.
-fn containing<'a>(
-    assignments: &'a [Spanned<Assignment>],
-    offset: usize,
-    key: Option<&str>,
-) -> Option<&'a Assignment> {
+/// The assignment in `assignments` the cursor is in.
+fn containing(assignments: &[Spanned<Assignment>], offset: usize) -> Option<&Assignment> {
     assignments
         .iter()
-        .find(|a| {
-            offset >= a.span.0
-                && offset < a.span.1
-                && key.is_none_or(|k| a.value.key.text() == k)
-        })
+        .find(|a| offset >= a.span.0 && offset < a.span.1)
         .map(|a| &a.value)
 }
 
@@ -191,6 +190,15 @@ mod tests {
     use crate::test_support::hover_text;
     use crate::text::offset_to_position;
 
+    /// Hover on what the text says without the package's schemas.
+    fn text_hover(source: &str, position: Position) -> Option<Hover> {
+        hover(
+            source,
+            position,
+            Vec::<crate::project::source::SourceFile>::new,
+        )
+    }
+
     #[test]
     fn hovering_a_declared_language_shows_what_its_generator_supports() {
         let source = "congregation app\nspecification_version = 1\n\ncode_generation = {\n    languages = {\n        rust#1.85.0 = {}\n    }\n}\n";
@@ -204,9 +212,10 @@ mod tests {
         assert!(text.contains("**`rust#1.85.0`** supports"), "{text}");
         assert!(text.contains("- unions: "), "{text}");
 
-        // A language this build can't generate: nothing to say.
+        // A language this build can't generate: what an entry is.
         let other = source.replace("rust#1.85.0", "python#3.11.0");
-        assert!(text_hover(&other, Position::new(5, 10)).is_none());
+        let text = hover_text(text_hover(&other, Position::new(5, 10)).unwrap());
+        assert!(text.contains("oldest version of it"), "{text}");
     }
 
     #[test]
@@ -248,22 +257,30 @@ mod tests {
     }
 
     #[test]
-    fn hover_on_a_non_settings_key_returns_none() {
-        // Defers to the client-side idpSchema.ts for every other key.
+    fn hover_on_any_other_key_is_cores_docs() {
         let source = "congregation acme\ndependencies = {\n    foo = { path = \"../foo\" }\n}\n";
-        let offset = source.find("dependencies").unwrap();
-        let position = offset_to_position(source, offset);
+        let at = |word: &str| {
+            let position = offset_to_position(source, source.find(word).unwrap());
+            text_hover(source, position).map(hover_text)
+        };
 
-        assert!(text_hover(source, position).is_none());
+        assert!(at("dependencies")
+            .unwrap()
+            .contains("This package's dependencies"));
+        assert!(at("foo").unwrap().contains("dependencies.foo"));
+        assert!(at("path").unwrap().contains("makes this a path dependency"));
+        // What the user wrote for it says nothing more.
+        assert_eq!(at("../foo"), None);
     }
 
     #[test]
-    fn malformed_mid_edit_text_returns_none_without_panicking() {
+    fn a_key_in_mid_edit_text_still_has_its_docs() {
         let source = "congregation acme\nsettings = {";
         let offset = source.find("settings").unwrap();
         let position = offset_to_position(source, offset);
 
-        assert!(text_hover(source, position).is_none());
+        let text = hover_text(text_hover(source, position).unwrap());
+        assert!(text.contains("Authoring policy"), "{text}");
     }
 
     #[test]

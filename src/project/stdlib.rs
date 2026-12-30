@@ -21,9 +21,7 @@ pub const NAME: &str = stdlib::NAMESPACE;
 /// whose `//!` header documents the package itself.
 pub fn files(root: &Url) -> Vec<SourceFile> {
     let schemas = stdlib::schemas().filter_map(|(namespace, source)| {
-        let uri = root
-            .join(&format!("{}.ids", namespace[1..].join("/")))
-            .ok()?;
+        let uri = uri(root, &namespace)?;
         Some(SourceFile::of_dependency(
             uri,
             source.to_string(),
@@ -40,6 +38,11 @@ pub fn files(root: &Url) -> Vec<SourceFile> {
         )
     });
     schemas.chain(manifest).collect()
+}
+
+/// The file of the std schema `namespace` (`std::http`) under `root`.
+pub fn uri(root: &Url, namespace: &[String]) -> Option<Url> {
+    root.join(&format!("{}.ids", namespace[1..].join("/"))).ok()
 }
 
 /// The URL scheme std's files live under. They're never on disk: a client
@@ -68,6 +71,17 @@ pub fn source(uri: &Url) -> Option<String> {
         .into_iter()
         .find(|file| file.uri.path() == uri.path())
         .map(|file| file.text)
+        .or_else(|| config_source(uri))
+}
+
+/// The schemas only a `config.idp` names things from. No schema can import one, so
+/// they aren't among a project's [`files`].
+fn config_source(uri: &Url) -> Option<String> {
+    stdlib::config_schemas()
+        .find(|(namespace, _)| {
+            self::uri(&root(), namespace).is_some_and(|known| known.path() == uri.path())
+        })
+        .map(|(_, source)| source.to_string())
 }
 
 /// How a hover or completion detail names what a file belongs to:

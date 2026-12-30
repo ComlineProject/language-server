@@ -445,68 +445,6 @@ pub fn pascal_case(name: &str) -> String {
         .collect()
 }
 
-/// Whether `offset` in `manifest` is where an entry of `connections` could
-/// start: directly inside the table, before a key (or in the middle of one),
-/// and not inside a set's own braces.
-pub fn in_table_key_position(manifest: &str, offset: usize) -> bool {
-    let text = code_only(manifest);
-    let bytes = text.as_bytes();
-    if offset > bytes.len() {
-        return false;
-    }
-    let mut depth = 0i32;
-    let mut table_depth: Option<i32> = None;
-    let mut table_open: Option<usize> = None;
-    let mut i = 0;
-    while i < offset {
-        match bytes[i] {
-            b'{' => {
-                depth += 1;
-                if table_open == Some(i) {
-                    table_depth = Some(depth);
-                }
-            }
-            b'}' => {
-                depth -= 1;
-                if table_depth.is_some_and(|d| depth < d) {
-                    table_depth = None;
-                }
-            }
-            first
-                if (first.is_ascii_alphabetic() || first == b'_')
-                    && (i == 0 || !is_ident_byte(bytes[i - 1])) =>
-            {
-                if let Some((word, next)) = word_at(&text, i) {
-                    if depth == 0 && word == "connections" {
-                        let equals = skip_space(bytes, next);
-                        if bytes.get(equals) == Some(&b'=') {
-                            let open = skip_space(bytes, equals + 1);
-                            if bytes.get(open) == Some(&b'{') {
-                                table_open = Some(open);
-                            }
-                        }
-                    }
-                    i = next;
-                    continue;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    if table_depth != Some(depth) {
-        return false;
-    }
-    let mut at = offset;
-    while at > 0 && is_ident_byte(bytes[at - 1]) {
-        at -= 1;
-    }
-    while at > 0 && bytes[at - 1].is_ascii_whitespace() {
-        at -= 1;
-    }
-    at > 0 && matches!(bytes[at - 1], b'{' | b'}')
-}
-
 /// `@connection` marked on the units of `source`'s protocols that write one,
 /// for the settings gate (`annotations.connection.allowed`) and nothing else:
 /// core freezes no `@connection`, so its permission is read from here.
