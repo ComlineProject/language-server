@@ -4,6 +4,7 @@
 
 use comline_core::config_value::{describe, dict_keys, ValueType};
 use comline_core::package::config::manifest::cursor::{self, Subject, Suggestion, SuggestionKind};
+use comline_core::schema::idl::grammar;
 use lsp_types::{
     Command, CompletionItem, CompletionItemKind, CompletionTextEdit, Hover, InsertTextFormat,
     Location, MarkedString, TextEdit,
@@ -11,6 +12,7 @@ use lsp_types::{
 
 use crate::markup::{self, code, markdown, trigger_suggest};
 use crate::project::stdlib;
+use crate::project::symbols::build_symbol_table;
 use crate::text::byte_range_to_lsp_range;
 
 /// Everything that can be written at `offset`. Each replaces the whole word or
@@ -125,17 +127,19 @@ fn inside(value: &ValueType) -> Option<String> {
     Some(format!("{title}\n{}", lines.join("\n")))
 }
 
-/// Where the item named at `offset` is declared.
+/// Where the item named at `offset` is declared: its name there, as for what a
+/// schema names.
 pub fn definition(manifest: &str, offset: usize) -> Option<Location> {
     let (_, Subject::Item(item)) = cursor::subject(manifest, offset)? else {
         return None;
     };
     let uri = stdlib::uri(&stdlib::root(), &item.namespace)?;
     let source = stdlib::source(&uri)?;
-    Some(Location::new(
-        uri,
-        byte_range_to_lsp_range(&source, item.span.0, item.span.1),
-    ))
+    let document = grammar::parse(&source).ok()?;
+    let table = build_symbol_table(&document, &uri, &source);
+    let mut symbols = table.all_symbols().iter();
+    let declared = symbols.find(|symbol| symbol.decl_span == item.span)?;
+    Some(declared.location.clone())
 }
 
 #[cfg(test)]
@@ -247,10 +251,10 @@ mod tests {
         let location = definition(&manifest, offset).expect("a declaration");
         assert_eq!(location.uri.as_str(), "comline-std:/publish.ids");
         let source = stdlib::source(&location.uri).expect("std serves it");
-        let line = source
-            .lines()
-            .nth(location.range.end.line as usize)
-            .unwrap();
-        assert!(line.contains("MAINSTREAM_REGISTRY"), "{line}");
+        let (start, end) = (location.range.start, location.range.end);
+        assert_eq!(start.line, end.line);
+        let line = source.lines().nth(start.line as usize).unwrap();
+        let named = &line[start.character as usize..end.character as usize];
+        assert_eq!(named, "MAINSTREAM_REGISTRY", "{line}");
     }
 }
