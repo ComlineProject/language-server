@@ -195,6 +195,9 @@ pub fn request(
         provenance: Default::default(),
         // Every dependency inlined: what the checks here judge.
         linked: Default::default(),
+        // Not worked out yet: a package with sets is judged as if all its
+        // protocols were on one connection.
+        connection_sets: vec![],
     }
 }
 

@@ -83,6 +83,6 @@ mod tests {
         assert!(!top.contains(&"public".to_string()), "{top:?}");
         // Inside `admin`'s braces.
         let line = manifest.lines().position(|l| l.contains("admin")).unwrap() as u32;
-        assert_eq!(offered(line, 14), ["wire"]);
+        assert_eq!(offered(line, 14), ["wire", "unverified"]);
     }
 }
